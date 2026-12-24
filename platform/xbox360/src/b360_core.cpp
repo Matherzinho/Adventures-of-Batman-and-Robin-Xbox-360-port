@@ -592,7 +592,9 @@ static void b360_terminate(void)
 }
 
 /* o que a tela pediu: vale com o jogo parado ou andando, sempre entre dois quadros */
-unsigned core_section(void) { return nm_ram_read16(0xFFF602u); }
+/* A tela pergunta desde o primeiro quadro, antes de nm_power_on: sem a memoria do jogo ainda, ler derruba o console. */
+extern "C" uint8_t *dk_arena;
+unsigned core_section(void) { return __atomic_load_n(&dk_arena, __ATOMIC_ACQUIRE) ? nm_ram_read16(0xFFF602u) : 0u; }
 static uint16_t s_auto_sec, s_hp[2], s_lv[2];
 static uint8_t s_pl[2];
 static void requests(void)
