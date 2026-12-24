@@ -1,0 +1,208 @@
+# The Adventures of Batman & Robin para Xbox 360
+
+[Português](README.md) · [English](README.en.md) · **Español**
+
+Port no oficial de **The Adventures of Batman & Robin** (Sega Mega Drive, 1995) para Xbox 360 con RGH o JTAG. Hecho por
+**Matherzin / Lil Matt** sobre [batmanrobin-pc](https://github.com/crabsmack/batmanrobin-pc), de crabsmack.
+
+No es un emulador que ejecuta la ROM: el código del juego se reescribió en C y se compiló para el procesador de la 360. La ROM solo
+aporta los gráficos, el sonido y los niveles.
+
+| | |
+|---|---|
+| ![Pelea en una calle de Gotham, en 16:9](docs/img/rua.jpg) | ![Pelea encima de los camiones](docs/img/desfile.jpg) |
+| ![Bosque de setas](docs/img/cogumelos.jpg) | ![Salón de las cartas](docs/img/cartas.jpg) |
+| ![Jefe volador entre las nubes](docs/img/nave.jpg) | ![Fase del Sombrerero Loco](docs/img/chapeleiro.jpg) |
+
+*Capturas hechas en una Xbox 360, con el contador de FPS activado.*
+
+> [!IMPORTANT]
+> Este repositorio **no incluye la ROM**. Necesitas tu propia copia del cartucho americano.
+
+## Qué ofrece el port
+
+- **Panorámico de verdad.** El juego dibuja más allá de los bordes del 4:3. Puedes jugar en 16:9 extendido, en 16:9 con las reglas del
+  original o en 4:3. Algunas pantallas hechas para 4:3 conservan los lados negros.
+- **Sin límite de sprites**, así que los personajes no parpadean cuando la pantalla se llena.
+- **Tres idiomas** en el menú y en los textos del juego: portugués de Brasil, inglés y español. Cambian al instante, y el logo también.
+- **Partidas guardadas.** Cuatro espacios, uno automático y uno de guardado rápido, con miniatura. Al iniciar, el juego pregunta si
+  quieres continuar donde lo dejaste.
+- **Rebobinar** hasta 12 segundos manteniendo LT.
+- **Imagen.** Estilos listos (nítido, TV de tubo, recreativa, LCD y suave) o ajuste manual: filtros, píxel cuadrado, escala entera,
+  scanlines, máscara, curvatura y colores.
+- **Sonido.** Volumen separado para la música y los efectos. La música tiene canales propios, y los efectos ya no cortan sus notas.
+- **Ajustes del juego.** Fase inicial, vidas (hasta infinitas), nivel del arma y qué le pasa cuando pierdes una vida.
+- **Controles.** Puedes reasignar cada botón, con vibración, repetición automática y dos jugadores. El juego se pausa si se desconecta
+  un mando.
+
+| Selección de idioma | Menú |
+|---|---|
+| ![Pantalla de selección de idioma](docs/img/idioma.jpg) | ![Pestaña de vídeo del menú](docs/img/menu-es.jpg) |
+
+*Las dos imágenes del menú se hicieron en un emulador.*
+
+## Cómo ejecutarlo en la Xbox 360
+
+### 1. Qué necesitas
+
+- Una Xbox 360 con **RGH o JTAG** y una dashboard como Aurora o Freestyle Dash. No funciona en una consola sin modificar.
+- El archivo `batman360.xex`. Descárgalo de la página de [Releases](../../releases). Si todavía no hay una versión publicada,
+  compílalo con las instrucciones [de más abajo](#cómo-compilar).
+- Tu propia ROM **americana (USA)** del juego, de 2 MB, con este SHA-1:
+
+  ```
+  1da4b3fc92a6572e70d748ebad346aeb291f89f3
+  ```
+
+  Para comprobarlo en Windows, abre PowerShell en la carpeta de la ROM (usa el nombre de tu archivo):
+
+  ```powershell
+  Get-FileHash -Algorithm SHA1 "batman.md"
+  ```
+
+  Las versiones europea y japonesa no sirven. El archivo puede tener cualquier nombre que termine en `.md`, `.bin`, `.gen` o `.smd`.
+
+### 2. Prepara la carpeta
+
+En el ordenador, crea una carpeta llamada `Batman360` y pon dentro:
+
+```
+Batman360\
+├── batman360.xex      el port
+├── batman.md          tu ROM
+└── batman_es.ips      opcional: traducción al español
+```
+
+El menú ya viene en español. Para tener también los textos del juego en español, usa el parche de
+[Traducciones Wave](https://traduccioneswave.blogspot.com) con el nombre `batman_es.ips`. **No apliques el parche a la ROM**: el port lo
+hace en memoria, y la ROM debe seguir siendo la original.
+
+### 3. Cópiala a la consola
+
+Copia la carpeta entera al disco duro interno o a una memoria o disco USB que la consola reconozca. Por ejemplo:
+
+```
+Hdd1:\Games\Batman360\
+```
+
+La carpeta debe permitir escritura, porque ahí se guardan las partidas y las opciones.
+
+### 4. Abre el juego
+
+- **Desde Aurora:** añade la carpeta donde guardas los juegos a las rutas de contenido, en los ajustes, y haz un escaneo. Si ya usas
+  `Hdd1:\Games\`, basta con volver a escanear.
+- **Desde el gestor de archivos** de la dashboard: entra en la carpeta y abre `batman360.xex`.
+
+La primera vez, elige el idioma con la cruceta y confirma con **A**. Listo.
+
+### 5. Controles
+
+| Xbox 360 | En el juego |
+|---|---|
+| Cruceta o stick izquierdo | Moverse |
+| X / A / B | Botones A / B / C de Mega Drive |
+| Start | Start (pausa) |
+| **Back** | Abre el menú del port |
+| Mantener **LT** | Rebobina |
+| **RT + RB** | Guardado rápido |
+| **RT + LB** | Carga el guardado rápido |
+
+Todo se puede cambiar en la pestaña Controles. LT y RT pierden su atajo si usas esos gatillos como botones del juego.
+
+### Si algo sale mal
+
+| Qué pasa | Qué hacer |
+|---|---|
+| El juego avisa de que no encuentra la ROM | Comprueba el SHA-1 y que la ROM esté en la misma carpeta que el `.xex`. Las subcarpetas `rom` y `roms` también sirven |
+| Los textos del juego no salen en español | El parche debe llamarse `batman_es.ips` y estar junto al `.xex` |
+| No se guardan las opciones o las partidas | La carpeta debe permitir escritura y el disco necesita espacio libre |
+| La imagen sale estirada o cortada | En la pestaña Vídeo del menú, cambia "Relación de aspecto" |
+| Quieres volver a los valores por defecto | Borra `batman360.ini`. Las partidas están en `saves\` y no se ven afectadas |
+| El juego se cierra o se bloquea | Abre una [issue](../../issues) con el archivo `batman360.log`, que está en la misma carpeta |
+
+## Estado del port
+
+El port se puede jugar y sigue en desarrollo.
+
+- **Rendimiento:** la meta son 60 fps constantes. De los 23 puntos de inicio, 19 se midieron en una Xbox 360 durante un minuto y se
+  mantuvieron a 60 fps durante el juego. Faltan los otros 4, las sesiones largas y dos jugadores. Tres fases en perspectiva tenían un
+  cuadro lento al entrar, con la pantalla en negro; la corrección todavía no se ha medido en la consola.
+- **Falta comprobar:** una partida completa, del principio a los créditos, en la consola.
+- **Planeado:** una opción para reducir los destellos, para personas sensibles a la luz, y dificultad ajustable.
+
+### Cómo se comprobó la fidelidad
+
+La referencia es el [TAS de EZGames69](https://tasvideos.org/6248M), una grabación de controles que termina el juego entero.
+
+- **En el proyecto base:** crabsmack usó el TAS para comparar la recompilación del juego con un emulador de referencia en sus **130.772
+  cuadros**. El C escrito a mano se comparó después con esa recompilación. Los detalles están en
+  [su repositorio](https://github.com/crabsmack/batmanrobin-pc).
+- **En este port:** la misma grabación se reprodujo en el código de Xbox 360, en emulador y en 4:3. La memoria de vídeo siguió al
+  original durante los primeros **5.114 cuadros**, con una diferencia aislada de un cuadro. Después las partidas se separan. El TAS
+  depende de los retrasos de Mega Drive, que el port no tiene y que hubo que imitar para la comparación. Por lo tanto, el juego completo
+  **no** se comprobó cuadro a cuadro en la 360.
+
+## Cómo compilar
+
+Usa Linux o WSL (probado en Debian).
+
+**1. Herramientas**
+
+```bash
+sudo apt install build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev \
+    curl xz-utils patch python3 cmake ninja-build git
+```
+
+**2. xsdk.** Instálalo en `~/xsdk` con la
+[guía oficial](https://github.com/xenosworks/xsdk/blob/main/docs/GETTING_STARTED.md), hasta la parte de glslang-xenon, y compílalo. La
+versión usada aquí es la `2c4599b31066efcf67be099673287fbec786ef14`.
+
+**3. El port**
+
+```bash
+git clone https://github.com/Matherzinho/Adventures-of-Batman-and-Robin-Xbox-360-port.git
+cd Adventures-of-Batman-and-Robin-Xbox-360-port
+./setup.sh    # descarga las versiones correctas del port de PC y del motor y aplica los parches
+./build.sh    # genera ~/b360/build/batman360.xex
+```
+
+Para usar otras carpetas, define `B360` (trabajo) y `XSDK`. No hace falta la ROM para compilar.
+
+| Carpeta | Contenido |
+|---|---|
+| `platform/xbox360/` | El código de Xbox 360: vídeo, filtros, menú, sonido, controles, partidas y shaders |
+| `patches/` | Los cambios en el port de PC y en el motor |
+| `tools/` | Generadores de la fuente y del arte del menú |
+| `LICENSES/` | Las licencias de todo lo que usa el port |
+
+## Créditos
+
+**Port para Xbox 360:** Matherzin / Lil Matt, incluidos el menú, los filtros, la optimización, los textos en portugués de Brasil, el logo y
+el arte del menú.
+
+Este port solo existe gracias al trabajo de estas personas:
+
+| Quién | Qué |
+|---|---|
+| **[crabsmack](https://github.com/crabsmack)** | [batmanrobin-pc](https://github.com/crabsmack/batmanrobin-pc), la base de todo: la descompilación, el port nativo, el panorámico y las mejoras |
+| **[Matthew Stan (mstan)](https://github.com/mstan)** | [segagenesisrecomp](https://github.com/mstan/segagenesisrecomp), el recompilador y motor, y los núcleos m68k-recomp-core y z80-recomp-core |
+| **[xenosworks](https://github.com/xenosworks) / Mena** | [xsdk](https://github.com/xenosworks/xsdk), el SDK que permite compilar para Xbox 360, y glslang-xenon |
+| **[Aaron Giles](https://github.com/aaronsgiles)** | [ymfm](https://github.com/aaronsgiles/ymfm), el sonido del YM2612 |
+| **[superzazu](https://github.com/superzazu)** | [z80](https://github.com/superzazu/z80), el procesador de sonido |
+| **[Clownacy](https://github.com/Clownacy)** | [clowncommon](https://github.com/Clownacy/clowncommon) |
+| **[Eduardo Bart](https://github.com/edubart)** | [minicoro](https://github.com/edubart/minicoro), el diseño de la fibra del juego |
+| **EZGames69** y **[TASVideos](https://tasvideos.org/6248M)** | El TAS usado como referencia |
+| **Traducciones Wave** | La traducción al español |
+| **free60.org / libxenon** y **Xenia** | Código e investigación sobre Xbox 360 usados en xsdk |
+| **Google** | La fuente Roboto |
+| **Clockwork Tortoise** y **Sega** | El juego original de 1995 |
+
+## Licencia y aviso legal
+
+El código de Xbox 360 de este repositorio es [MIT](LICENSE). El motor usa la licencia
+[PolyForm Noncommercial](LICENSES/segagenesisrecomp-PolyForm-Noncommercial-1.0.0.md), así que **el port no puede usarse con fines
+comerciales**: no vendas el juego compilado ni consolas que lo lleven instalado. La lista completa está en
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Batman, Robin y todos los personajes pertenecen a DC Comics y Warner Bros. Este es un proyecto de fans, sin relación con Sega, Warner Bros.,
+DC ni Clockwork Tortoise.

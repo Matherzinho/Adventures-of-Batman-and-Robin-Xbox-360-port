@@ -1,0 +1,26 @@
+# dados do jogo: nunca / game data: never
+*.md5
+*.gen
+*.smd
+*.bin
+!platform/xbox360/src/art_ui.bin
+!platform/xbox360/src/art_bg.bin
+/batman.md
+*.ips
+*.bps
+*.sav
+*.bk2
+*.wav
+*.ppm
+saves/
+# compilacao / build output
+build/
+*.xex
+*.elf
+*.o
+*.a
+*.log
+*.ini
+*.zip
+*.7z
+__pycache__/

@@ -1,0 +1,76 @@
+/* Textos do jogo em portugues do Brasil (traducao do port), aplicados sobre a ROM USA na memoria.
+ * Cada texto ocupa o espaco do original; nada da ROM esta aqui. */
+#pragma once
+struct PtText { uint32_t at; uint8_t n; const char *s; };
+static const PtText k_pt_text[] = {
+    { 0x10F38, 48, "FIM DE JOGO APERTESTART TEMPO CHEFE ESPERE      " },
+    { 0x1407A, 6, " QUAL " },
+    { 0x14081, 6, "HEROI?" },
+    { 0x4942F, 8, "CR#DITOS" },
+    { 0x4944B, 23, "APERTE START E CONTINUE" },
+    { 0x4948D, 20, "ACABARAM OS CR#DITOS" },
+    { 0x498CB, 5, "JOGAR" },
+    { 0x498D5, 7, "OP$*ES" },
+    { 0x498F1, 7, "OP$*ES" },
+    { 0x498FF, 8, "CR#DITO:" },
+    { 0x4990F, 11, "M+SICA:" },
+    { 0x49921, 11, "SOM:" },
+    { 0x49933, 19, "  START PARA SAIR" },
+    { 0x49FBF, 31, "BATMAN E ELEMENTOS RELACIONADOS" },
+    { 0x49FE5, 29, "S%O PROPRIEDADE DA DC COMICS" },
+    { 0x4A009, 31, "TM E @1995. DIREITOS RESERVADOS" },
+    { 0x4A02F, 31, "@1995 SEGA. DIREITOS RESERVADOS" },
+    { 0x4A809, 38, "EM UMA CELA GELADA DO ASILO ARKHAM..." },
+    { 0x4A83D, 36, "EM SUA RONDA, O GUARDA OLHA PELA" },
+    { 0x4A869, 31, "PORTINHOLA O MAIS NOVO H=SPEDE" },
+    { 0x4A88F, 35, "DO ASILO. UM FRIO PROFUNDO TOMA SEU" },
+    { 0x4A8B9, 9, "CORPO." },
+    { 0x4A8CF, 24, "BANHADA PELO LUAR," },
+    { 0x4A8EF, 35, "A FIGURA SE CONCENTRA NA CIDADE" },
+    { 0x4A919, 37, "PRESA NO CRISTAL, SEM NOTAR A" },
+    { 0x4A945, 37, "PRESEN$A DO GUARDA." },
+    { 0x4A971, 35, "O GUARDA BATE NA PORTA, ESPERA UM" },
+    { 0x4A99B, 36, "MOMENTO E COME$A A FECHAR DE NOVO A" },
+    { 0x4A9C7, 34, "TAMPA DA PORTINHOLA." },
+    { 0x4A9F1, 36, "" },
+    { 0x4AA1D, 38, "A FALTA DE RESPOSTA N%O SURPREENDE:" },
+    { 0x4AA4B, 33, "O PACIENTE N%O SE MOVEU NEM DISSE" },
+    { 0x4AA73, 32, "UMA PALAVRA DESDE QUE CHEGOU." },
+    { 0x4AAA1, 19, "<GUARDA.>" },
+    { 0x4AABB, 29, "SURPRESO, O GUARDA REABRE A" },
+    { 0x4AADF, 35, "PORTINHOLA E ATENDE A VOZ BAIXA QUE" },
+    { 0x4AB09, 38, "VEM DE DENTRO DA CELA." },
+    { 0x4AB3D, 34, "<EU GOSTARIA DE MANDAR UM RECADO" },
+    { 0x4AB67, 36, "AO BATMAN>, CONTINUOU A VOZ, FAZENDO" },
+    { 0x4AB93, 33, "O CRISTAL TREMER AT# CRIAR UMA" },
+    { 0x4ABBB, 33, "NEVASCA NA CIDADE EM MINIATURA." },
+    { 0x4ABE9, 30, "<A VINGAN$A # UM PRATO QUE SE" },
+    { 0x4AC0F, 30, "COME FRIO.>" },
+    { 0x4AC35, 26, "E, COM ISSO, OS CORREDORES" },
+    { 0x4AC57, 36, "DO ASILO ARKHAM ECOARAM DE NOVO OS" },
+    { 0x4AC83, 31, "GRITOS DE LOUCURA E A RISADA" },
+    { 0x4ACA9, 37, "INSANA DE UM CERTO PALHA$O." },
+};
+/* cartoes de fase: o ponteiro do roteiro passa a um texto de tamanho livre */
+struct PtCard { uint32_t ptr, was; const char *s; };
+static const PtCard k_pt_card[] = {
+    { 0x4966C, 0x14088, "FIM DE JOGO" },
+    { 0x4A2A0, 0x14092, "FASE UM" },
+    { 0x4A2D4, 0x1409C, "PARABENS PARA MIM!" },
+    { 0x4A368, 0x140B2, "FASE DOIS" },
+    { 0x4A39C, 0x140BC, "HISTORIA DE DUAS CARAS" },
+    { 0x4A428, 0x140CE, "FASE TRES" },
+    { 0x4A45C, 0x140DA, "HORA DO CHA!" },
+    { 0x4A4EE, 0x140E4, "FASE QUATRO" },
+    { 0x4A522, 0x140EF, "NEVE EM JULHO?" },
+};
+/* letra acentuada: codigo no mapa da fonte, tile, letra base, linhas da base (8 = vazia) e o acento por cima */
+struct PtGlyph { char code; uint8_t tile; char base; uint8_t keep[8]; uint8_t y[2]; const char *mark[2]; };
+static const PtGlyph k_pt_glyph[] = {
+    { '#', 98, 'E', { 8, 8, 0, 1, 3, 5, 6, 7 }, { 0, 1 }, { "....77..", "...72..." } },
+    { '$', 99, 'C', { 0, 1, 2, 5, 6, 7, 8, 8 }, { 6, 7 }, { "....2...", "...22..." } },
+    { '%', 100, 'A', { 8, 8, 0, 1, 3, 4, 5, 7 }, { 0, 255 }, { ".777..7.", "........" } },
+    { '*', 124, 'O', { 8, 8, 0, 1, 3, 5, 6, 7 }, { 0, 255 }, { ".777..7.", "........" } },
+    { '+', 125, 'U', { 8, 8, 1, 2, 3, 5, 6, 7 }, { 0, 1 }, { "....77..", "...72..." } },
+    { '=', 127, 'O', { 8, 8, 0, 1, 3, 5, 6, 7 }, { 0, 1 }, { "....77..", "...72..." } },
+};

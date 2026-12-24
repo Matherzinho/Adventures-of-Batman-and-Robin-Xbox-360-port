@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Recusa ROM, .xex e arquivos grandes. / Refuses ROMs, .xex files and large files.
+# git config core.hooksPath tools/hooks
+set -euo pipefail
+fail=0
+while IFS= read -r -d '' f; do
+	case "$f" in
+		platform/xbox360/src/art_ui.bin|platform/xbox360/src/art_bg.bin) ;;
+		*.bin|*.gen|*.smd|*.ips|*.sav|*.bk2|*.xex|*.elf|*.zip|*.7z) echo "bloqueado / blocked: $f" >&2; fail=1 ;;
+	esac
+	size=$(git cat-file -s ":$f")
+	[ "$size" -le 2097152 ] || { echo "maior que 2 MB / over 2 MB: $f" >&2; fail=1; }
+	# cabecalho de cartucho em $100 / cartridge header at $100
+	if [ "$(git cat-file -p ":$f" | dd bs=1 skip=256 count=4 2>/dev/null | tr -d '\0')" = "SEGA" ]; then echo "ROM: $f" >&2; fail=1; fi
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+exit $fail

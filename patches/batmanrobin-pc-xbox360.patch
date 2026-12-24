@@ -1,0 +1,3715 @@
+--- a/recomp/game/c/0117C8.c	2026-12-24 13:05:23.516523491 -0300
++++ b/recomp/game/c/0117C8.c	2026-12-24 13:05:38.124528738 -0300
+@@ -1,4 +1,7 @@
+ #include "game.h"
++#ifdef BR_XBOX360
++extern "C" int opt_text_pt(void);   /* the port's Brazilian Portuguese texts are on */
++#endif
+ 
+ /* The panel script's content ops ($0117C8-$011833): back to the stats, or a 12-character text
+  * (HUD_StepP1Panel / HUD_StepP2Panel draw +$1A once and clear it). */
+@@ -56,7 +59,11 @@
+     rec->panel_text = dk::addr(text);
+     rec->flags = (uint8_t)(rec->flags | PLAYER_PANEL_TEXT);
+     rec->panel_script = a0 + 2;
++#ifdef BR_XBOX360
++    dk::mem_copy(text, opt_text_pt() ? "FICHAS  " : "CREDIT  ", 8);
++#else
+     dk::mem_copy(text, "CREDIT  ", 8);
++#endif
+     uint16_t credits = g_Credits;
+     if (credits >= 99)
+         credits = 99;
+--- a/recomp/game/include/dk_mem.h	2026-12-24 13:05:17.960523939 -0300
++++ b/recomp/game/include/dk_mem.h	2026-12-24 13:05:32.892525451 -0300
+@@ -135,6 +135,29 @@
+     static constexpr uint8_t TAG = sizeof(T) > 1 ? (uint8_t)(sizeof(T) << 4) : 0;
+     uint8_t b[sizeof(T)];
+ 
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++    /* Big-endian host (Xbox 360): the arena IS the 68000's RAM image, so no tags: a value is a plain host
++       load/store. The two views ($00FFxxxx, $FFFFxxxx) are one memory: both map to the same 64 KB. */
++    T get() const
++    {
++        uintptr_t u = (uintptr_t)b;
++        uintptr_t a = u - (uintptr_t)dk_arena;
++        T v;
++        if (a < 0x20000u) { memcpy(&v, dk_arena + (a & 0xFFFFu), sizeof v); return v; }
++        if (u < 0x10000u) fatal("a read through a null reference (+$%04X)", (unsigned)u);
++        memcpy(&v, b, sizeof v);
++        return v;
++    }
++    void set(T v)
++    {
++        uintptr_t u = (uintptr_t)b;
++        uintptr_t a = u - (uintptr_t)dk_arena;
++        if (a < 0x20000u) { memcpy(dk_arena + (a & 0xFFFFu), &v, sizeof v); return; }
++        if (u - (uintptr_t)g_rom < 0x400000u) fatal("a store into the ROM image at $%06X", (unsigned)(u - (uintptr_t)g_rom));
++        if (u < 0x10000u) fatal("a store through a null reference (+$%04X)", (unsigned)u);
++        memcpy(b, &v, sizeof v);
++    }
++#else
+     T get() const
+     {
+         uintptr_t u = (uintptr_t)b;
+@@ -168,6 +191,7 @@
+         if (u < 0x10000u) fatal("a store through a null reference (+$%04X)", (unsigned)u);
+         memcpy(b, &v, sizeof v);
+     }
++#endif
+     mem() = default;
+     mem(const mem &o) { set(o.get()); }
+     mem &operator=(const mem &o) { set(o.get()); return *this; }
+--- a/recomp/game/runtime/arena.cpp	2026-12-24 13:05:18.720523905 -0300
++++ b/recomp/game/runtime/arena.cpp	2026-12-24 13:05:33.560525690 -0300
+@@ -36,9 +36,14 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++#define DK_ARENA_BE 1
++#endif
+ #ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
++#elif defined(DK_ARENA_BE)
++#include <stdlib.h>
+ #else
+ #include <fcntl.h>
+ #include <sys/mman.h>
+@@ -65,7 +70,14 @@
+ 
+ static void *map_twice(void)
+ {
+-#ifdef _WIN32
++#ifdef DK_ARENA_BE
++    /* one 64 KB memory plus a 64 KB token view that is never read or written: dk::mem<T> and the block
++       copies map $FFFFxxxx and $00FFxxxx onto the same bytes */
++    /* static: the same address every time the game opens, so a saved state's pointers stand (b360_save.cpp) */
++    static uint8_t m[0x20000] __attribute__((aligned(4096)));
++    memset(m, 0, sizeof m);
++    return m;
++#elif defined(_WIN32)
+     HANDLE h = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 0x10000, nullptr);
+     if (!h) return nullptr;
+     for (int attempt = 0; attempt < 64; attempt++) {
+@@ -107,6 +119,9 @@
+ 
+ static inline uint8_t be_byte(uint32_t off)
+ {
++#ifdef DK_ARENA_BE
++    return dk_arena[off & 0xFFFFu];
++#endif
+     uint8_t t = dk_tags[off];
+     if (!t) return dk_arena[off];
+     uint32_t w = t >> 4, i = t & 15u, start = off - i;
+@@ -123,6 +138,10 @@
+ /* the unit holding off becomes plain bytes */
+ static inline void unit_to_bytes(uint32_t off)
+ {
++#ifdef DK_ARENA_BE
++    (void)off;
++    return;
++#endif
+     uint8_t t = dk_tags[off];
+     if (!t) return;
+     uint32_t w = t >> 4, start = off - (t & 15u);
+@@ -198,6 +217,10 @@
+     s_slow_stores++;
+     if (off + (uint32_t)w > 0x10000u) fatal("a %d-byte write at $FF%04X runs off work RAM", w, (unsigned)off);
+     if (census_on()) census_note('S', off, w);
++#ifdef DK_ARENA_BE
++    for (int k = 0; k < w; k++) dk_arena[off + (uint32_t)k] = (uint8_t)(v >> (8 * (w - 1 - k)));
++    return;
++#endif
+     unit_to_bytes(off);
+     if (w > 1) unit_to_bytes(off + (uint32_t)w - 1u);
+     for (int k = 0; k < w; k++) {   /* host order (little-endian), tagged */
+@@ -283,8 +306,10 @@
+ void dk_arena_init(void)
+ {
+     if (dk_arena) return;
++#ifndef DK_ARENA_BE
+     const uint16_t one = 1;
+     if (*(const uint8_t *)&one != 1) dk::fatal("the native arena keeps game memory in host order: a little-endian host");
++#endif
+     uint8_t *a = (uint8_t *)dk::map_twice();
+     if (!a) dk::fatal("cannot map the native arena twice");
+     dk_arena = a;
+@@ -298,6 +323,10 @@
+    byte by their tags elsewhere. */
+ void dk_arena_image(uint8_t *out)
+ {
++#ifdef DK_ARENA_BE
++    memcpy(out, dk_arena, 0x10000);
++    return;
++#endif
+     static const uint64_t PLAIN = 0, WORDS = 0x2120212021202120ull, LONGS = 0x4342414043424140ull;
+     for (uint32_t off = 0; off < 0x10000u; off += 8) {
+         uint64_t t, v;
+--- a/recomp/platform/native/crc32_fast.h	2026-12-24 13:05:10.784529527 -0300
++++ b/recomp/platform/native/crc32_fast.h	2026-12-24 13:05:26.168523263 -0300
+@@ -7,7 +7,9 @@
+ #include <string.h>
+ 
+ #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+-#error "crc32_fast.h reads words little-endian"
++#define CRC32_LOAD_LE(x) __builtin_bswap32(x)   /* Xbox 360: big-endian host */
++#else
++#define CRC32_LOAD_LE(x) (x)
+ #endif
+ 
+ static inline const uint32_t (*crc32_fast_tables(void))[256]
+@@ -35,7 +37,9 @@
+     while (n >= 8) {
+         uint32_t lo, hi;
+         memcpy(&lo, p, 4);
+-        memcpy(&hi, p + 4, 4);   /* little-endian host (x86-64, arm64) */
++        memcpy(&hi, p + 4, 4);
++        lo = CRC32_LOAD_LE(lo);
++        hi = CRC32_LOAD_LE(hi);
+         lo ^= c;
+         c = t[7][lo & 0xFFu] ^ t[6][(lo >> 8) & 0xFFu] ^ t[5][(lo >> 16) & 0xFFu] ^ t[4][lo >> 24]
+           ^ t[3][hi & 0xFFu] ^ t[2][(hi >> 8) & 0xFFu] ^ t[1][(hi >> 16) & 0xFFu] ^ t[0][hi >> 24];
+--- a/recomp/platform/native/machine.cpp	2026-12-24 13:05:10.680529688 -0300
++++ b/recomp/platform/native/machine.cpp	2026-12-24 13:05:26.056523272 -0300
+@@ -63,8 +63,13 @@
+ #include "sound2.h"
+ #include "widescreen.h"
+ #include "state.h"
++#include <semaphore.h>
+ 
+ GenesisMachine g_machine;
++extern "C" volatile uint32_t g_b360_where;
++extern "C" volatile uint32_t g_b360_runs;
++extern "C" void xlog(const char *fmt, ...);
++extern "C" volatile uint32_t g_b360_done;
+ extern "C" unsigned long g_snd_frame;   /* chip_trace.c: the sound's frame number (the mixer reads it) */
+ extern "C" unsigned g_snd_pcz;          /* chip_trace.c: a chip write's writer (trace attribution) */
+ 
+@@ -138,6 +143,7 @@
+ /* The picture */
+ 
+ static uint32_t s_cram_argb[GVDP_OUTPUT_PALETTE_SIZE];
++static int s_pal_dirty;          /* a colour changed since the last line drawn */
+ #define FB_STRIDE 512
+ #define FB_HEIGHT 480
+ static uint32_t s_fb[FB_STRIDE * FB_HEIGHT];
+@@ -146,27 +152,242 @@
+ {
+     (void)u;
+     if (idx >= GVDP_CRAM_ENTRIES) return;
++    s_pal_dirty = 1;
+     s_cram_argb[idx]                          = genesis_dac_cram_to_argb(bgr9, 0);
+     s_cram_argb[idx + GVDP_PALETTE_SHADOW]    = genesis_dac_cram_to_argb(bgr9, 1);
+     s_cram_argb[idx + GVDP_PALETTE_HIGHLIGHT] = genesis_dac_cram_to_argb(bgr9, 2);
+ }
+ 
++extern "C" volatile uint64_t g_b360_prof[24];
++volatile uint64_t g_b360_prof[24];
++static inline uint64_t prof_tb(void) { uint64_t t; __asm__ volatile("mftb %0" : "=r"(t)); return t; }
++#define PROF_BEGIN(i) uint64_t _pt##i = prof_tb()
++#define PROF_END(i) (g_b360_prof[i] += prof_tb() - _pt##i)
++/* ---- the picture's other threads (BR_XBOX360) ----
++   The game's thread prepares each line (sprites, the machine's flags: gvdp_prepare_line); on the scenes with margins of
++   their own (the street, the raster rows) a first helper draws those into the line's sprite layer; and a second helper
++   composes it (planes, priorities, colours: gvdp_compose_line) into the frame buffer. Each helper has a GVDP of its
++   own: a copy of the video memory as the display begins, then the bytes written during it, in order with the lines, and
++   each line's registers and VSRAM. So it never waits for the game's writes, and the game's logic goes on while the last
++   lines are drawn: nm_framebuffer, and the next display, wait for it. The pixels are the same as in one thread
++   (tools/regress_par.ps1). */
++enum { RJ_N = 128, RP_N = RJ_N + 2 };
++struct RJob {
++    GVDPLine ln;
++    WsRasterJob ws;
++    uint8_t reg[GVDP_NUM_REGISTERS];
++    uint16_t vsram[GVDP_VSRAM_ENTRIES];
++    uint32_t vlog_end;
++    const uint32_t *pal;
++    int row;
++};
++static RJob s_rj[RJ_N] __attribute__((aligned(128)));
++static uint32_t s_rpal[RP_N][GVDP_OUTPUT_PALETTE_SIZE] __attribute__((aligned(128)));
++static uint32_t s_rj_w __attribute__((aligned(128)));      /* lines handed over (the game's thread writes) */
++static uint32_t s_rj_open;                                 /* a display is being drawn: the helper spins for lines */
++static uint32_t s_rj_r __attribute__((aligned(128)));      /* lines finished (the helper writes) */
++static uint32_t s_rv_r;                                    /* VRAM log entries it has taken */
++static GVDP s_rvdp;                                        /* the helper's */
++/* the margins' helper: its own counts (it only wakes for the displays that need it); line k of its count is s_rj_w's
++   k + s_ra_base */
++static uint32_t s_ra_w __attribute__((aligned(128)));
++static uint32_t s_ra_open, s_ra_base;
++static uint32_t s_ra_r __attribute__((aligned(128)));
++static uint32_t s_ra_v;
++static GVDP s_avdp;
++static sem_t s_asem;
++static int s_rparA;
++static int s_rhelper, s_rpar, s_rpal_at;
++static unsigned s_rpal_hgen;
++static sem_t s_rsem;
++static int s_bars_due, s_bars_w, s_bars_h;
++static uint64_t s_rwait_tb;
++extern "C" int g_b360_serial, g_b360_fits_collect;
++static const bool s_sat_checks = getenv("BR_WS_CHECKS") && *getenv("BR_WS_CHECKS") == '1';   /* R29: a dev check */
++int g_b360_serial;                                         /* 1: everything on the game's thread (to compare) */
++
++static inline void cpu_relax(void) { __asm__ volatile("or 31,31,31"); }
++
++static void compose_row(const GVDP *v, const GVDPLine *ln, const uint32_t *pal, int row)
++{
++    static uint8_t idxbuf[GVDP_MAX_WIDTH] __attribute__((aligned(128)));
++    int n = gvdp_compose_line(v, ln, idxbuf);
++    if (row < 0 || row >= FB_HEIGHT) return;
++    uint32_t *out = s_fb + (size_t)row * FB_STRIDE;
++    int w = n < FB_STRIDE ? n : FB_STRIDE;
++    for (int x = 0; x < w; x++) out[x] = pal[idxbuf[x]];
++}
++
++static void take_line(GVDP *g, uint32_t *at, const RJob &j)   /* the memory and registers as the line has them */
++{
++    uint32_t k = *at;
++    for (; k != j.vlog_end; k++) {
++        const uint32_t e = g_gvdp_vlog.e[k];
++        g->vram[e >> 8] = (uint8_t)e;
++    }
++    *at = k;
++    memcpy(g->reg, j.reg, sizeof j.reg);
++    memcpy(g->vsram, j.vsram, sizeof j.vsram);
++}
++
++extern "C" uint32_t nm_margin_thread(void *)
++{
++    for (;;) {
++        while (sem_wait(&s_asem) != 0) {}
++        for (;;) {
++            const uint32_t r = s_ra_r;
++            if (r == __atomic_load_n(&s_ra_w, __ATOMIC_ACQUIRE)) {
++                if (!__atomic_load_n(&s_ra_open, __ATOMIC_ACQUIRE) && r == __atomic_load_n(&s_ra_w, __ATOMIC_ACQUIRE)) break;
++                cpu_relax();
++                continue;
++            }
++            RJob &j = s_rj[(r + s_ra_base) % RJ_N];
++            if (j.ws.on | j.ws.street) {
++                take_line(&s_avdp, &s_ra_v, j);
++                const GVDPSpriteLayer layer = { j.ln.line, j.ln.total, j.ln.offset, j.ln.idx, j.ln.op, j.ln.hi };
++                if (j.ws.street) ws_street_run(&s_avdp, &layer, &j.ws);
++                if (j.ws.on) ws_raster_run(&s_avdp, &layer, &j.ws);
++            }
++            __atomic_store_n(&s_ra_r, r + 1, __ATOMIC_RELEASE);
++        }
++    }
++    return 0;
++}
++
++extern "C" uint32_t nm_render_thread(void *)
++{
++    for (;;) {
++        while (sem_wait(&s_rsem) != 0) {}
++        for (;;) {
++            const uint32_t r = s_rj_r;
++            if (r == __atomic_load_n(&s_rj_w, __ATOMIC_ACQUIRE)) {
++                if (!__atomic_load_n(&s_rj_open, __ATOMIC_ACQUIRE) && r == __atomic_load_n(&s_rj_w, __ATOMIC_ACQUIRE)) break;
++                cpu_relax();
++                continue;
++            }
++            RJob &j = s_rj[r % RJ_N];
++            take_line(&s_rvdp, &s_rv_r, j);
++            if (j.ws.on | j.ws.street)     /* its margins first */
++                while ((int32_t)(__atomic_load_n(&s_ra_r, __ATOMIC_ACQUIRE) - (r - s_ra_base)) <= 0) cpu_relax();
++            compose_row(&s_rvdp, &j.ln, j.pal, j.row);
++            __atomic_store_n(&s_rj_r, r + 1, __ATOMIC_RELEASE);
++        }
++    }
++    return 0;
++}
++extern "C" void nm_render_helper_init(void) { sem_init(&s_rsem, 0, 0); sem_init(&s_asem, 0, 0); s_rhelper = 1; }
++
++static void render_drain(void)
++{
++    if (__atomic_load_n(&s_rj_r, __ATOMIC_ACQUIRE) == s_rj_w && __atomic_load_n(&s_ra_r, __ATOMIC_ACQUIRE) == s_ra_w) return;
++    const uint64_t t = prof_tb();
++    while (__atomic_load_n(&s_rj_r, __ATOMIC_ACQUIRE) != s_rj_w || __atomic_load_n(&s_ra_r, __ATOMIC_ACQUIRE) != s_ra_w) cpu_relax();
++    s_rwait_tb += prof_tb() - t;
++}
++/* the game's logic asks the margins' tables (widescreen.cpp content_bars): only their helper has to be done with them */
++extern "C" void nm_render_drain(void)
++{
++    if (__atomic_load_n(&s_ra_r, __ATOMIC_ACQUIRE) == s_ra_w) return;
++    const uint64_t t = prof_tb();
++    while (__atomic_load_n(&s_ra_r, __ATOMIC_ACQUIRE) != s_ra_w) cpu_relax();
++    s_rwait_tb += prof_tb() - t;
++}
++extern "C" uint64_t nm_render_wait_tb(void) { return s_rwait_tb; }
++
++static bool ring_full(void)
++{
++    if (s_rj_w - __atomic_load_n(&s_rj_r, __ATOMIC_ACQUIRE) >= RJ_N) return true;
++    return s_rparA && s_ra_w - __atomic_load_n(&s_ra_r, __ATOMIC_ACQUIRE) >= RJ_N;
++}
++
++static void vram_resync(void)   /* the helpers idle: their memory = the machine's */
++{
++    if (s_rparA) { memcpy(s_avdp.vram, V->vram, sizeof s_avdp.vram); s_ra_v = 0; }
++    memcpy(s_rvdp.vram, V->vram, sizeof s_rvdp.vram);
++    s_rv_r = 0;
++    g_gvdp_vlog.n = 0;
++    g_gvdp_vlog.full = 0;
++}
++
++static void render_begin(void)
++{
++    render_drain();
++    s_bars_due = 0;            /* the frame before, not looked at */
++    s_pal_dirty = 1;
++    s_rpar = s_rhelper && !g_b360_serial && !g_opt.high_fps && !g_b360_fits_collect && !s_sat_checks;
++    s_rparA = s_rpar && ws_raster_any();
++    if (!s_rpar) return;
++    vram_resync();
++    g_gvdp_vlog.on = 1;
++    __atomic_store_n(&s_rj_open, 1u, __ATOMIC_RELEASE);
++    sem_post(&s_rsem);
++    if (!s_rparA) return;
++    s_ra_base = s_rj_w - s_ra_w;
++    __atomic_store_n(&s_ra_open, 1u, __ATOMIC_RELEASE);
++    sem_post(&s_asem);
++}
++static void render_end(void)
++{
++    g_gvdp_vlog.on = 0;
++    __atomic_store_n(&s_rj_open, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&s_ra_open, 0u, __ATOMIC_RELEASE);
++}
++
+ static void render_line(int line)
+ {
+-    static uint8_t idxbuf[GVDP_MAX_WIDTH];
++    PROF_BEGIN(0);
++    g_b360_where = 103;
+     GVDP *v = V;
+     int dbl = gvdp_interlace_double(v);
+     for (int sub = 0; sub <= dbl; sub++) {
+         int row = (line << dbl) + sub;
+-        int n = gvdp_render_scanline(v, row, idxbuf);
++        static GVDPLine own;
++        RJob *j = &s_rj[s_rj_w % RJ_N];
++        if (s_rpar && ring_full()) {
++            const uint64_t t = prof_tb();
++            while (ring_full()) cpu_relax();
++            s_rwait_tb += prof_tb() - t;
++        }
++        j->ws.on = j->ws.street = 0;
++        ws_raster_defer(s_rparA ? &j->ws : nullptr);
++        gvdp_prepare_line(v, row, s_rpar ? &j->ln : &own);
+         const uint32_t *host_palette = gvdp_host_palette();
+-        if (host_palette)
++        if (host_palette && (s_pal_dirty || gvdp_host_palette_gen() != s_rpal_hgen)) {
++            s_rpal_hgen = gvdp_host_palette_gen();
+             memcpy(s_cram_argb + GVDP_HOST_PALETTE_BASE, host_palette, GVDP_HOST_PALETTE_SIZE * sizeof(uint32_t));
+-        if (row < 0 || row >= FB_HEIGHT) continue;
+-        uint32_t *out = s_fb + (size_t)row * FB_STRIDE;
+-        int w = n < FB_STRIDE ? n : FB_STRIDE;
+-        for (int x = 0; x < w; x++) out[x] = s_cram_argb[idxbuf[x]];
+-    }
++            s_pal_dirty = 1;
++        }
++        if (!s_rpar) { s_pal_dirty = 0; compose_row(v, &own, s_cram_argb, row); continue; }
++        static int black;   /* every colour black: the margins' art cannot be seen */
++        if (s_pal_dirty) {
++            s_pal_dirty = 0;
++            uint32_t any = 0;
++            for (int i = 0; i < GVDP_CRAM_ENTRIES; i++) any |= s_cram_argb[i];
++            black = !(any & 0xFFFFFFu);
++            s_rpal_at = (s_rpal_at + 1) % RP_N;
++            memcpy(s_rpal[s_rpal_at], s_cram_argb, sizeof s_rpal[0]);
++        }
++        /* A perspective scene's first frame finds every row's geometry, 17-21 ms on the console. The game draws it
++           twice before the fade begins: half the lines in each, the same black picture. */
++        if (black && s_rparA && ((row ^ (int)s.frame_no) & 1)) j->ws.on = 0;
++        if (g_gvdp_vlog.full) { render_drain(); vram_resync(); }   /* more writes than the log holds: from scratch */
++        memcpy(j->reg, v->reg, sizeof j->reg);
++        memcpy(j->vsram, v->vsram, sizeof j->vsram);
++        j->vlog_end = g_gvdp_vlog.n;
++        j->pal = s_rpal[s_rpal_at];
++        j->row = row;
++        __atomic_store_n(&s_rj_w, s_rj_w + 1, __ATOMIC_RELEASE);
++        if (s_rparA) __atomic_store_n(&s_ra_w, s_ra_w + 1, __ATOMIC_RELEASE);
++    }
++    PROF_END(0);
++}
++
++/* ws_frame_check's bars, painted once the lines are there */
++extern "C" void nm_bars_due(void)
++{
++    s_bars_due = 1;
++    s_bars_w = gvdp_active_width(V);
++    s_bars_h = gvdp_output_height(V);
+ }
+ 
+ extern "C" const uint32_t *nm_palette(void) { return s_cram_argb; }   /* present.cpp's capture */
+@@ -176,6 +397,11 @@
+     *stride = FB_STRIDE;
+     *w = gvdp_active_width(V);
+     *h = gvdp_output_height(V);
++    render_drain();
++    if (s_bars_due) {
++        s_bars_due = 0;
++        ws_bars_paint(&g_ws_bars, s_fb, FB_STRIDE, s_bars_w, s_bars_h);
++    }
+     return s_fb;
+ }
+ 
+@@ -198,6 +424,7 @@
+ 
+ static void fm_update(uint32_t t)
+ {
++    g_b360_where = 101;
+     if (t <= s.fm_count) return;
+     uint32_t n = (t - s.fm_count + FM_SAMPLE - 1) / FM_SAMPLE;
+     for (uint32_t i = 0; i < n; i++) {
+@@ -343,6 +570,7 @@
+    an EI shadow), then one instruction runs (the reference's order). */
+ static void z80_step(uint32_t *zclk, uint32_t target)
+ {
++    g_b360_where = 100;
+     z80 *z = &g_machine.z80;
+     while (*zclk < target) {
+         s_zstamp = s.stamp_base + *zclk;
+@@ -439,6 +667,8 @@
+ 
+ static void dma_68k(uint32_t words)
+ {
++    PROF_BEGIN(2);
++    g_b360_where = 102;
+     uint32_t source = ((uint32_t)REG(23) << 17) | (s.dma_src << 1);
+     do {
+         uint16_t data;
+@@ -454,6 +684,7 @@
+         vdp_bus_w(data);
+     } while (--words);
+     s.dma_src = (source >> 1) & 0xFFFFu;
++    PROF_END(2);
+ }
+ 
+ static void dma_copy(uint32_t bytes)
+@@ -876,23 +1107,31 @@
+     int h = (REG(1) & 0x04) ? ((REG(1) & 0x08) ? 240 : 224) : 192;
+     int counter = REG(10);
+     const int hf = s_render && g_opt.high_fps;          /* phase 6 R3: present.cpp's capture */
+-    if (s_render) { gvdp_reset_stats(); ws_frame_setup(); }   /* phase 6: the 16:9 view (widescreen.cpp), captured with it */
++    PROF_BEGIN(18);
++    if (s_render) { render_drain(); gvdp_reset_stats(); PROF_BEGIN(16); ws_frame_setup(); PROF_END(16); }   /* phase 6: the 16:9 view (widescreen.cpp), captured with it */
++    if (s_render) render_begin();
+     if (hf) hf_display_begin();
+-    if (s_render) enh_sat_begin();                      /* R29: the sprite table's copy vs VRAM, each line */
++    if (s_render && s_sat_checks) enh_sat_begin();                      /* R29: the sprite table's copy vs VRAM, each line */
+     fsync_hint(pc);                                     /* a latch the V-int re-enabled */
+     for (int line = 0; line <= h; line++) {             /* the active lines, then vblank's first */
+         if (--counter < 0) { counter = REG(10); s.hint_pending = 0x10; }
+         if (line < h && s_render) {
++            { PROF_BEGIN(14);
+             ws_line(line);
++            PROF_END(14); }
+             if (hf) hf_display_line(line);
+-            enh_sat_line(V);
++            { PROF_BEGIN(15);
++            if (s_sat_checks) enh_sat_line(V);
++            PROF_END(15); }
+             render_line(line);
+         }
+         fsync_hint(pc);
+     }
+-    if (s_render) enh_sat_end();
++    if (s_render && s_sat_checks) enh_sat_end();
+     if (hf) hf_display_end();
+-    if (s_render) { ws_frame_check(); vdp_frame_counters(); }
++    if (s_render) render_end();
++    if (s_render) { PROF_BEGIN(17); ws_frame_check(); vdp_frame_counters(); PROF_END(17); }
++    PROF_END(18);
+ }
+ 
+ /* Phase 6 (R10, R12): the VDP model's counters for one drawn frame into the enhance counters
+@@ -940,6 +1179,7 @@
+    display with its raster. The interrupted PC is 0 (a C wait has none; the RTE returns there). */
+ extern "C" void nm_wait_vint(void)
+ {
++    g_b360_where = 104;
+     s_progress = s_progress + 1;
+     if (s.vints) {
+         if (s_play) {
+@@ -1100,14 +1340,26 @@
+ 
+ /* A game function entered: at depth 0, DK_SYNC_PC is the sync point (its row, then the runner
+    frame ends: the fiber parks until the host runs the next). */
++extern "C" uint32_t g_b360_ring[64];
++extern "C" volatile uint32_t g_b360_ring_n;
++uint32_t g_b360_ring[64];
++volatile uint32_t g_b360_ring_n;
++volatile uint32_t g_b360_where;
++volatile uint32_t g_b360_runs;
++volatile uint32_t g_b360_done;
+ extern "C" void nm_entry(uint32_t addr)
+ {
+     s.last_entry = addr;
++    g_b360_where = 107;
++    g_b360_ring[g_b360_ring_n++ & 63] = addr;
+     if (s.depth || addr != DK_SYNC_PC) return;
+     s.sync_no++;
+     s_progress = s_progress + 1;
++    g_b360_where = 110;
+     sync_state_import(s.sync_no);
++    g_b360_where = 111;
+     nm_on_sync(s.sync_no, s.frame_no);
++    g_b360_where = 112;
+     /* the watchdog's control (NOTES "The native watchdog"): BR_PLANT_HANG=S spins the game thread
+        for ever at sync point S, with no V-int and no sync point, as a game stuck on a RAM flag */
+     static long long plant = -2;
+@@ -1119,7 +1371,9 @@
+         for (;;) *(volatile uint32_t *)&s.last_entry = addr;
+     s.vints = 0;   /* a new sync interval: its first V-int reads the runner frame's pads */
+     s_extra = 0;
++    g_b360_where = 113;
+     park();
++    g_b360_where = 114;
+     s.fs_reads = 0;
+ }
+ 
+@@ -1142,9 +1396,11 @@
+    re-based clock (audio stamped one frame on). */
+ static void z80_frame(void)
+ {
++    PROF_BEGIN(1);
+     const uint32_t F = LINES * MPL;
+     snd_frame_begin();
+     s.stamp_base = 0;
++    uint64_t zt0 = prof_tb();
+     for (int i = 0; i < 262; i++) input_refresh();
+     if (s.zstate == 1) {
+         z80_irq(1);
+@@ -1162,16 +1418,27 @@
+     }
+     s.zclk -= F;
+     s.stamp_base = F;
++    g_b360_prof[12] += prof_tb() - zt0;
+     snd_frame_end();   /* machine 2's frame (music_voices) */
++    PROF_END(1);
+ }
+ 
+ extern "C" void nm_run_frame(void)
+ {
+     s.frame_no++;
++    g_b360_where = 105;
++    g_b360_runs++;
+     z80_frame();
++    g_b360_where = 106;
+     s_extra = 0;
++    g_b360_where = 120;
++    { PROF_BEGIN(3);
+     if (!s_game_done) fiber_switch(s_game_fiber);
++    PROF_END(3); }
++    g_b360_where = 121;
+     g_snd_frame++;
++    g_b360_where = 122;
++    g_b360_done++;
+ }
+ 
+ extern "C" int nm_extra_frame(void) { return s_extra; }
+@@ -1334,6 +1601,9 @@
+    out of the loads is caught by tools/rewindcheck.py (BR_REWIND_SKIP). */
+ 
+ extern "C" uint64_t nm_frame_no(void) { return s.frame_no; }
++#ifdef BR_XBOX360
++extern "C" uint8_t *nm_vram(void) { return g_machine.vdp.vram; }   /* the port swaps the font it has loaded (the game text's language) */
++#endif
+ 
+ static size_t fiber_save(uint8_t *dst, size_t cap)
+ {
+@@ -1424,8 +1694,21 @@
+     return 1;
+ }
+ 
++#ifdef BR_XBOX360
++/* the light form (the branch snapshots'): the synthesis starts again from the registers. The chips belong to the
++   mixing thread there, and a save must not wait for it (b360_save.cpp saves while the game runs) */
++static size_t snd_full_save(uint8_t *dst, size_t cap) { return snd_save(dst, cap); }
++static int snd_full_load(const uint8_t *src, size_t len)
++{
++    if (g_snd_barrier) g_snd_barrier();
++    if (!snd_load(src, len)) return 0;
++    audio_event_queue_reset();
++    return 1;
++}
++#else
+ static size_t snd_full_save(uint8_t *dst, size_t cap) { return snd_state_save(dst, cap); }
+ static int snd_full_load(const uint8_t *src, size_t len) { return snd_state_load(src, len); }
++#endif
+ 
+ static void machine_after_load(void)
+ {
+--- a/recomp/platform/native/raster_fits.h	1969-12-31 21:00:00.000000000 -0300
++++ b/recomp/platform/native/raster_fits.h	2026-12-24 13:05:26.060523273 -0300
+@@ -0,0 +1,1889 @@
++/* gerado por tools/fits/make_fits.py: 1886 linhas */
++static const RasterFitRec k_raster_fits[] = {
++    { 0x003282F1B79FD2B5ull, 256, 50, 0 },
++    { 0x003B49E177066A1Eull, 47, 50, 0 },
++    { 0x004252A38FB6B2B2ull, 46, 50, 0 },
++    { 0x006BD4FAA207909Full, 50, 50, 0 },
++    { 0x007C5CCD84DA2EC7ull, 92, 100, 0 },
++    { 0x0137D9B7ED87D1E3ull, 128, 50, 0 },
++    { 0x016D9FA95FF57A81ull, 255, 100, 0 },
++    { 0x0191FB7BF9FE14A4ull, 95, 67, 0 },
++    { 0x01A6202D38F2B8A9ull, 160, 50, 1 },
++    { 0x01AD39D2A8CBB5C4ull, 512, 50, 0 },
++    { 0x01B8F7C7060D64C7ull, 512, 50, 0 },
++    { 0x01D8138796F13FF8ull, 976, 50, 0 },
++    { 0x01EE6998D0D8A75Eull, 32, 50, 0 },
++    { 0x0224F4DEE1FFDA64ull, 211, 50, 0 },
++    { 0x02AADD2657C01460ull, 128, 50, 0 },
++    { 0x03094AAB2227F48Eull, 95, 100, 0 },
++    { 0x030FECC062CC3CEBull, 80, 50, 0 },
++    { 0x0315B7D15697AAF3ull, 73, 33, 0 },
++    { 0x035E8E5B96F1DF35ull, 40, 50, 0 },
++    { 0x0370B6C668D59FBDull, 101, 50, 0 },
++    { 0x03C1CFB407C01265ull, 82, 50, 0 },
++    { 0x0417F8210D4161C6ull, 65, 50, 0 },
++    { 0x043F640C36472101ull, 960, 50, 0 },
++    { 0x045347908865D6ADull, 120, 50, 1 },
++    { 0x0458865B29AA5A0Eull, 160, 50, 1 },
++    { 0x048EC8763BDDFFCEull, 64, 50, 0 },
++    { 0x04DA237158542E08ull, 256, 50, 0 },
++    { 0x04E1E76B04DB9B2Cull, 110, 50, 0 },
++    { 0x05086610EBAB13E5ull, 160, 50, 1 },
++    { 0x050DCC7918F2E93Full, 327, 50, 0 },
++    { 0x05201FE42C30C8CDull, 512, 50, 0 },
++    { 0x0528B4FE1D02EC1Cull, 95, 83, 0 },
++    { 0x05349B51DF04FD38ull, 255, 100, 0 },
++    { 0x05690D6DC0AFB4E5ull, 167, 50, 0 },
++    { 0x057EB7B3AFA278C1ull, 120, 50, 0 },
++    { 0x05860AD166FD5C05ull, 255, 100, 0 },
++    { 0x05874D34ADD7018Eull, 129, 50, 0 },
++    { 0x0589A305A9E4681Cull, 192, 50, 0 },
++    { 0x05931F70200F8683ull, 560, 50, 1 },
++    { 0x05B242A1FF528C83ull, 160, 50, 1 },
++    { 0x05FAD649B10FA398ull, 160, 50, 1 },
++    { 0x06134DBFDB469531ull, 113, 50, 0 },
++    { 0x061690FC5A147D56ull, 160, 50, 1 },
++    { 0x062E00D7E89EAA0Full, 161, 50, 0 },
++    { 0x063AB5F47AD6B652ull, 356, 100, 0 },
++    { 0x063F7886364B95A3ull, 37, 50, 0 },
++    { 0x065452D15BE32899ull, 83, 75, 0 },
++    { 0x067B78E1F52814E9ull, 277, 100, 0 },
++    { 0x06852E1486E58B19ull, 36, 50, 0 },
++    { 0x06A9B66F1ABB5EEEull, 256, 50, 0 },
++    { 0x06AFFCCBCFDD2DDEull, 74, 66, 0 },
++    { 0x071DF2C7D4D90336ull, 560, 50, 1 },
++    { 0x072A8AED8A011C47ull, 32, 50, 0 },
++    { 0x07632AD8017BCB21ull, 256, 50, 0 },
++    { 0x077BB864B5078D05ull, 87, 50, 0 },
++    { 0x07814450FB8362E5ull, 136, 50, 0 },
++    { 0x079A7597B482FB2Cull, 111, 50, 0 },
++    { 0x07BEEAF5B7E94B7Dull, 62, 62, 0 },
++    { 0x07C718EDE280DE38ull, 89, 38, 0 },
++    { 0x07CC2E2A27ACD06Bull, 160, 50, 1 },
++    { 0x07D2581D9374C927ull, 288, 100, 0 },
++    { 0x07F77BBED84B6BA9ull, 160, 50, 1 },
++    { 0x0808E2E65541B6F4ull, 288, 100, 0 },
++    { 0x0811B9EF8215C659ull, 155, 50, 0 },
++    { 0x0823994C92EC6345ull, 6, 50, 0 },
++    { 0x08B9036E0EE5650Full, 256, 50, 0 },
++    { 0x08EEC914B1ED6B87ull, 256, 50, 0 },
++    { 0x0902EBBB0E7B8572ull, 80, 100, 0 },
++    { 0x090E3250975A3107ull, 560, 50, 1 },
++    { 0x09103D0092EA25A1ull, 6, 50, 0 },
++    { 0x0916C8327A23F557ull, 56, 50, 0 },
++    { 0x09189C98C4191981ull, 93, 62, 0 },
++    { 0x0945DF50EFA42000ull, 256, 50, 0 },
++    { 0x098760FA0334D939ull, 95, 75, 0 },
++    { 0x099C350413C56A8Bull, 51, 33, 0 },
++    { 0x09A9564957E1A951ull, 93, 67, 0 },
++    { 0x09B51A2FE6034649ull, 160, 50, 1 },
++    { 0x09C21B26A47C7DA7ull, 560, 50, 1 },
++    { 0x09CEB66B7101327Cull, 32, 50, 0 },
++    { 0x09F80CF8EA5C1863ull, 256, 50, 0 },
++    { 0x09FD72441F922A9Bull, 160, 50, 1 },
++    { 0x0A2276C00E5EEB3Dull, 193, 50, 0 },
++    { 0x0A6CFC2D4F0258A4ull, 6, 50, 0 },
++    { 0x0A8C07DE38C5DA74ull, 160, 50, 1 },
++    { 0x0A951BB2AC5F29FCull, 111, 50, 0 },
++    { 0x0AC21DF492E4F821ull, 256, 50, 0 },
++    { 0x0ADBEBFF3260AEF7ull, 95, 50, 0 },
++    { 0x0B2946626AEDC05Bull, 250, 50, 0 },
++    { 0x0B45A4B5E4F8FD18ull, 960, 50, 0 },
++    { 0x0B5702313A664C3Full, 512, 50, 0 },
++    { 0x0B64466BDD9E3004ull, 115, 84, 0 },
++    { 0x0B8C5B6339CAF183ull, 256, 50, 0 },
++    { 0x0B8FDA6E4B7CD817ull, 832, 50, 0 },
++    { 0x0BC798CBA66A0E1Bull, 88, 75, 0 },
++    { 0x0BDAAC88ED20B049ull, 58, 50, 0 },
++    { 0x0BE7667777A44DBAull, 512, 50, 0 },
++    { 0x0BEC02646243789Eull, 77, 87, 0 },
++    { 0x0C201CAB16A21B02ull, 33, 43, 0 },
++    { 0x0C24059B573043E5ull, 83, 50, 0 },
++    { 0x0C377A4E479769C4ull, 255, 100, 0 },
++    { 0x0C3984F7B5DC82E1ull, 256, 50, 0 },
++    { 0x0C551933B6E42C84ull, 103, 50, 0 },
++    { 0x0C59396BE5C6E7BEull, 81, 50, 0 },
++    { 0x0C87FF8127611C94ull, 6, 50, 0 },
++    { 0x0D2F02746E24B848ull, 96, 50, 0 },
++    { 0x0D3AB7D97378F5AFull, 120, 50, 1 },
++    { 0x0D936B1865D90DB3ull, 133, 50, 0 },
++    { 0x0D9C5978F06603A1ull, 89, 50, 0 },
++    { 0x0DC7A44F1037977Cull, 91, 75, 0 },
++    { 0x0E13857B2569E6E5ull, 219, 50, 0 },
++    { 0x0E52F519891E50B7ull, 6, 50, 0 },
++    { 0x0E776E1E9543EEA2ull, 232, 100, 0 },
++    { 0x0E8A5257F285DFC0ull, 87, 50, 0 },
++    { 0x0EB18005CB3DD68Full, 40, 50, 1 },
++    { 0x0F023EDD71C25D58ull, 960, 50, 0 },
++    { 0x0F0CAAF2A37C5ACAull, 512, 50, 0 },
++    { 0x0F0E058E74516323ull, 256, 50, 0 },
++    { 0x0F4C0DE480263FF0ull, 289, 100, 0 },
++    { 0x0F64EA88F22BE241ull, 976, 50, 0 },
++    { 0x0F989005CC5E15C7ull, 256, 50, 0 },
++    { 0x0FB0F69AE34550CCull, 181, 50, 0 },
++    { 0x0FC9F312868AB384ull, 6, 50, 0 },
++    { 0x0FDEF3015260B6C5ull, 285, 100, 0 },
++    { 0x0FF8312369643D1Cull, 90, 83, 0 },
++    { 0x102A076B61BE3A1Cull, 126, 100, 0 },
++    { 0x103277EF732333F3ull, 560, 50, 1 },
++    { 0x10C9EB2D61B1CE61ull, 93, 84, 0 },
++    { 0x10DA91FAD444EAF9ull, 80, 50, 0 },
++    { 0x10FEFC61251860B0ull, 139, 50, 0 },
++    { 0x11117A3C00279EA9ull, 112, 50, 0 },
++    { 0x111F68FE5FE5F6BBull, 512, 50, 0 },
++    { 0x112121B6F9C3BA08ull, 91, 84, 0 },
++    { 0x1129EDE683F34E5Cull, 512, 50, 0 },
++    { 0x113A43DA74F6E2C0ull, 256, 50, 0 },
++    { 0x113B0EBC7B527E37ull, 512, 50, 0 },
++    { 0x114661BBF2A2AD15ull, 53, 42, 0 },
++    { 0x1150C3EE06EC4629ull, 64, 50, 0 },
++    { 0x11EB71A67DC1D419ull, 256, 50, 0 },
++    { 0x11EC4EED994C27A6ull, 512, 50, 0 },
++    { 0x11F5020F81C5178Eull, 6, 50, 0 },
++    { 0x11F55825CBFD088Eull, 94, 83, 0 },
++    { 0x1211DE7D6B1EE2A9ull, 255, 100, 0 },
++    { 0x12685F1344252210ull, 160, 50, 1 },
++    { 0x12AE2C3B1752811Bull, 512, 50, 0 },
++    { 0x12AE8FB0933FFC4Bull, 44, 50, 0 },
++    { 0x12BEE491D76D6F29ull, 32, 50, 0 },
++    { 0x12D640E0C00D05F3ull, 256, 50, 0 },
++    { 0x12E70CFA678E1BC3ull, 960, 50, 0 },
++    { 0x12F42A418ECB410Full, 96, 50, 0 },
++    { 0x1300ED0FEAA05841ull, 32, 50, 0 },
++    { 0x1312357A5F1B0700ull, 160, 50, 1 },
++    { 0x13209DC911840910ull, 36, 50, 0 },
++    { 0x13437D32D15F6E91ull, 512, 50, 0 },
++    { 0x134742DC6E551585ull, 160, 50, 1 },
++    { 0x1385398CDBBF5304ull, 560, 50, 1 },
++    { 0x13B0BD8EBC56993Full, 155, 50, 0 },
++    { 0x13B4457852348111ull, 976, 50, 0 },
++    { 0x13D19FC92EBBB0D8ull, 6, 50, 0 },
++    { 0x13D70A8A19F2637Full, 160, 50, 1 },
++    { 0x13F2315B86FFE742ull, 256, 50, 0 },
++    { 0x13F8F8B55A8CF910ull, 356, 100, 0 },
++    { 0x1403D66237BDF711ull, 253, 100, 0 },
++    { 0x145B232A42AE503Cull, 512, 50, 0 },
++    { 0x145BCE844F0A1732ull, 68, 50, 0 },
++    { 0x147FC02C69F0F9C3ull, 96, 50, 0 },
++    { 0x1498309D36A1F51Bull, 98, 50, 0 },
++    { 0x14DD33D875791862ull, 32, 50, 0 },
++    { 0x1500E622D5122E6Bull, 160, 50, 1 },
++    { 0x1539BE2DCFDF89F4ull, 89, 67, 0 },
++    { 0x157A3B0FB8AB7B44ull, 62, 50, 0 },
++    { 0x15B96298105A4993ull, 97, 50, 0 },
++    { 0x15E12AD2E9EA73A4ull, 960, 50, 0 },
++    { 0x15F5761F1478A857ull, 254, 100, 0 },
++    { 0x15F93447B15333A9ull, 255, 100, 0 },
++    { 0x162065CEF941A597ull, 256, 50, 0 },
++    { 0x16252BAD84D7533Full, 77, 50, 0 },
++    { 0x163E407B233D4B30ull, 84, 50, 0 },
++    { 0x1646C1039EF7035Bull, 95, 75, 0 },
++    { 0x165E810D8BA37123ull, 976, 50, 0 },
++    { 0x169AF93DD8D0680Eull, 193, 50, 0 },
++    { 0x16C4AD1FE1BCDAECull, 233, 50, 0 },
++    { 0x1705A85206982BC4ull, 256, 50, 0 },
++    { 0x171E9EC78994F8B1ull, 94, 75, 0 },
++    { 0x17208AC958C3A622ull, 64, 50, 0 },
++    { 0x172E790E9D46D2F5ull, 50, 50, 0 },
++    { 0x1735ABD6E0FAF21Bull, 560, 50, 1 },
++    { 0x17457B94E36864E2ull, 512, 50, 0 },
++    { 0x17765D56E7D2E48Aull, 167, 50, 0 },
++    { 0x178F4451C62316A6ull, 194, 50, 0 },
++    { 0x17AA98D148428582ull, 976, 50, 0 },
++    { 0x17B9C0B66E4BEE41ull, 59, 50, 0 },
++    { 0x181E994D4DDDE9D3ull, 96, 50, 0 },
++    { 0x181F0F37336F9779ull, 160, 50, 1 },
++    { 0x1831CB1B54ACD6D8ull, 512, 50, 0 },
++    { 0x185A4D44CA65329Dull, 164, 50, 0 },
++    { 0x1869F50F88E7783Eull, 110, 50, 0 },
++    { 0x18E6EB81FE4EB05Dull, 32, 50, 0 },
++    { 0x18F33A8A71527180ull, 96, 50, 0 },
++    { 0x18F58D9343016BC0ull, 104, 50, 0 },
++    { 0x1903659B40944493ull, 64, 50, 0 },
++    { 0x192202CE915EF64Cull, 256, 50, 0 },
++    { 0x1952F7AE38222AF8ull, 94, 83, 0 },
++    { 0x1959C0602C7880F0ull, 119, 75, 0 },
++    { 0x198112E0BB6C0B91ull, 120, 50, 1 },
++    { 0x1982FD0457F546C2ull, 512, 50, 0 },
++    { 0x1988E5B65A7EE2CDull, 84, 75, 0 },
++    { 0x199D84F4D563986Dull, 99, 50, 0 },
++    { 0x19BAC503520DBC26ull, 40, 50, 0 },
++    { 0x19CED8CE44FF0365ull, 160, 50, 1 },
++    { 0x19EC312B288B8AA1ull, 256, 50, 0 },
++    { 0x19F753758D66BA69ull, 102, 50, 0 },
++    { 0x1A03F54833CA939Dull, 76, 50, 0 },
++    { 0x1A2840ACE4F48830ull, 92, 100, 0 },
++    { 0x1A3F37842BE84B72ull, 288, 100, 0 },
++    { 0x1A63687CF3C7867Aull, 70, 50, 0 },
++    { 0x1ABBEEF28335363Bull, 39, 36, 0 },
++    { 0x1AE4A087010124B5ull, 219, 100, 0 },
++    { 0x1AEA414AA7BD8404ull, 976, 50, 0 },
++    { 0x1B0C694FB0246CC7ull, 427, 100, 0 },
++    { 0x1B0DD08FF89B8C13ull, 64, 50, 0 },
++    { 0x1B1CBAE9B9E8AE18ull, 153, 50, 0 },
++    { 0x1B5A28D6F147FB9Dull, 235, 50, 0 },
++    { 0x1B7F2526D72FDD5Aull, 101, 50, 0 },
++    { 0x1BA67F547472246Full, 220, 50, 0 },
++    { 0x1BC2804187F3D270ull, 160, 50, 1 },
++    { 0x1C1460CE57498212ull, 128, 50, 0 },
++    { 0x1C299ABC37060B10ull, 78, 50, 0 },
++    { 0x1C2ECE5D963A7CAFull, 256, 50, 0 },
++    { 0x1C77D87883AD767Eull, 96, 50, 0 },
++    { 0x1CBFE4C82D8D3B25ull, 512, 50, 0 },
++    { 0x1CE982BFA91639B4ull, 131, 50, 0 },
++    { 0x1D183EA9773C7310ull, 89, 50, 0 },
++    { 0x1D63AE7458398BE0ull, 255, 100, 0 },
++    { 0x1D7B9ECA5228D6BCull, 275, 50, 0 },
++    { 0x1DADD8C1A64BBB59ull, 512, 50, 0 },
++    { 0x1DBAFD290C9FA112ull, 256, 50, 0 },
++    { 0x1DD42804F785757Full, 160, 50, 1 },
++    { 0x1DDD93063047A364ull, 149, 50, 0 },
++    { 0x1E039C9EE2DFB231ull, 150, 100, 0 },
++    { 0x1E5F7847554482D0ull, 160, 50, 1 },
++    { 0x1E681D9F754F40D0ull, 40, 50, 0 },
++    { 0x1E865BA034634F98ull, 256, 50, 0 },
++    { 0x1E8940A622C3466Cull, 81, 100, 0 },
++    { 0x1EB6A0D787D806AEull, 46, 50, 0 },
++    { 0x1EBCB7BABF5C0F30ull, 160, 50, 1 },
++    { 0x1EF41A7F79BAF7A1ull, 96, 50, 0 },
++    { 0x1F135D0CC90BD1B1ull, 255, 100, 0 },
++    { 0x1F32590C8C802CA3ull, 87, 100, 0 },
++    { 0x1F56910AD5FB961Full, 97, 66, 0 },
++    { 0x1F73C1CDD75813FBull, 185, 50, 0 },
++    { 0x1F767C5C283333AFull, 256, 50, 0 },
++    { 0x1F8C41917B781C20ull, 192, 50, 0 },
++    { 0x1FA34450CDC287B1ull, 64, 50, 0 },
++    { 0x1FC81F4EC4683F63ull, 512, 50, 0 },
++    { 0x2063317E5977368Dull, 256, 50, 0 },
++    { 0x20690E7F2753EC00ull, 55, 50, 0 },
++    { 0x206D2906364B0517ull, 560, 50, 1 },
++    { 0x20AD883F490A9515ull, 512, 50, 0 },
++    { 0x20B4AA6D17844431ull, 120, 50, 1 },
++    { 0x20BBE8DBCCCD88BDull, 36, 58, 0 },
++    { 0x20DCFA02FD37FF96ull, 96, 50, 0 },
++    { 0x20F57640794A8903ull, 6, 55, 0 },
++    { 0x2100E5044EB83EEFull, 77, 50, 0 },
++    { 0x211101B5D048819Full, 256, 50, 0 },
++    { 0x211AC8F8D5A482F8ull, 106, 25, 0 },
++    { 0x215D82B73CBCA898ull, 78, 50, 0 },
++    { 0x217FC52465A02993ull, 72, 50, 0 },
++    { 0x218CF101CF0D4E2Full, 152, 50, 0 },
++    { 0x21D6B3B570ECC03Cull, 253, 100, 0 },
++    { 0x21D87ABB548666D3ull, 119, 100, 0 },
++    { 0x2202584CAA8E1C55ull, 38, 50, 0 },
++    { 0x220EFDAAF1F279E6ull, 282, 100, 0 },
++    { 0x2214F80283C2F6BDull, 54, 50, 0 },
++    { 0x226D40B0420F92BBull, 960, 50, 0 },
++    { 0x2313B572B3B8741Eull, 160, 50, 1 },
++    { 0x231A1AD5C5F46C18ull, 160, 50, 1 },
++    { 0x234E092366B8BBBDull, 42, 50, 0 },
++    { 0x235B5FE3DB0BD564ull, 256, 50, 0 },
++    { 0x23707F346B098E2Dull, 6, 50, 0 },
++    { 0x238E900A57996A0Dull, 256, 50, 0 },
++    { 0x23AEBF8321530B62ull, 560, 50, 0 },
++    { 0x23CF24D057E45D85ull, 976, 50, 0 },
++    { 0x24024C3DAAF2A2CCull, 255, 100, 0 },
++    { 0x24179DF578BD6165ull, 71, 50, 0 },
++    { 0x24442B76649593FFull, 254, 100, 0 },
++    { 0x24695848EA6075F9ull, 160, 50, 1 },
++    { 0x248A66A30C76AE86ull, 64, 50, 0 },
++    { 0x248D39F41D76DA36ull, 120, 50, 1 },
++    { 0x249C571288BD3745ull, 32, 50, 0 },
++    { 0x24F851AEC21C677Cull, 75, 50, 0 },
++    { 0x2508E47AE087BB56ull, 211, 50, 0 },
++    { 0x250B42925407B063ull, 276, 100, 0 },
++    { 0x25412BEA03741E33ull, 56, 40, 0 },
++    { 0x255C440648A34E98ull, 832, 50, 0 },
++    { 0x2565E70858EC276Full, 256, 50, 0 },
++    { 0x25F4987DDA31C694ull, 48, 40, 0 },
++    { 0x260C8B4A6BC499B6ull, 160, 50, 1 },
++    { 0x2639E4DC2D5A6133ull, 99, 67, 0 },
++    { 0x2640D21C7C9A8B74ull, 98, 50, 0 },
++    { 0x2652E9ACF1191096ull, 512, 50, 0 },
++    { 0x268010FB180AED7Cull, 79, 75, 0 },
++    { 0x2688CCCABD3AE518ull, 95, 100, 0 },
++    { 0x27073862A8B0BB54ull, 95, 100, 0 },
++    { 0x270C299BA69CE100ull, 74, 40, 0 },
++    { 0x2729019F249F9A88ull, 6, 50, 0 },
++    { 0x272FBFC20717F47Dull, 725, 100, 0 },
++    { 0x2735ED8A5172D412ull, 118, 50, 0 },
++    { 0x274DF0E353D16B6Eull, 78, 50, 0 },
++    { 0x279CD99806222DBFull, 512, 50, 0 },
++    { 0x27CC06F28C5A8BCEull, 196, 50, 0 },
++    { 0x27E064F9D51B8898ull, 560, 50, 1 },
++    { 0x28289D405755BC56ull, 90, 37, 0 },
++    { 0x28575519D92164F3ull, 137, 50, 0 },
++    { 0x285B53BC659A6EA0ull, 72, 50, 0 },
++    { 0x2860C7F65331DE31ull, 104, 50, 0 },
++    { 0x2865A8797066653Aull, 128, 50, 0 },
++    { 0x28713AD1B217F070ull, 96, 50, 0 },
++    { 0x2889D515EEACF39Aull, 215, 50, 0 },
++    { 0x289FFC08EAEA86C6ull, 96, 50, 0 },
++    { 0x28AEA4491268C399ull, 83, 33, 0 },
++    { 0x28B6FB959A64D165ull, 47, 50, 0 },
++    { 0x2973768AE6604B1Full, 290, 100, 0 },
++    { 0x299AE3DE94128446ull, 157, 50, 0 },
++    { 0x29C966336E2C9170ull, 33, 43, 0 },
++    { 0x2A131E9225B57AF4ull, 95, 100, 0 },
++    { 0x2A4DE12E5DE4B2F9ull, 960, 50, 0 },
++    { 0x2A6625A7E760C529ull, 255, 100, 0 },
++    { 0x2A7D3CEED460D154ull, 255, 100, 0 },
++    { 0x2A8C78EDDBCE08B0ull, 256, 50, 0 },
++    { 0x2A97EBDB1EC5FB32ull, 560, 50, 1 },
++    { 0x2AC6C05C753093E3ull, 255, 100, 0 },
++    { 0x2B72F08EBC01F268ull, 6, 50, 0 },
++    { 0x2BAE45CBF03B630Bull, 255, 100, 0 },
++    { 0x2C0B7E14DDE6FC99ull, 256, 50, 0 },
++    { 0x2C4779D014D8C981ull, 81, 50, 0 },
++    { 0x2C76D29AB5E2064Aull, 277, 100, 0 },
++    { 0x2C7968ADAD2E26F1ull, 254, 100, 0 },
++    { 0x2CAD2FE439835718ull, 32, 50, 0 },
++    { 0x2D524DFABD697045ull, 83, 50, 0 },
++    { 0x2D5E581622ABA7F9ull, 65, 88, 0 },
++    { 0x2D66D53F8D7C624Dull, 69, 100, 0 },
++    { 0x2DA17097C4B1B621ull, 88, 67, 0 },
++    { 0x2DCC74779EB043B8ull, 256, 50, 0 },
++    { 0x2DCCF996AC15EFE1ull, 254, 100, 0 },
++    { 0x2DEF5AA36268F45Eull, 256, 50, 0 },
++    { 0x2E1E62160B9A10EFull, 832, 50, 0 },
++    { 0x2E56125C13AF23C3ull, 125, 50, 0 },
++    { 0x2E6AAA95A6FE4591ull, 203, 50, 0 },
++    { 0x2E7152E52C8815F9ull, 96, 66, 0 },
++    { 0x2E96754859A41FD5ull, 73, 50, 0 },
++    { 0x2EC65D034AAF417Full, 160, 50, 1 },
++    { 0x2EC8E87B1D4880A1ull, 160, 50, 1 },
++    { 0x2ED8C129194B003Dull, 512, 50, 0 },
++    { 0x2F7F72C7EE73645Full, 426, 100, 0 },
++    { 0x2F8CBAAC6EC29F98ull, 256, 50, 0 },
++    { 0x2FC22CB95A3B0BF7ull, 227, 50, 0 },
++    { 0x2FCDF9963D62806Aull, 93, 100, 0 },
++    { 0x3007D821DFCE8ECDull, 256, 50, 0 },
++    { 0x30224D4428798F31ull, 194, 50, 0 },
++    { 0x3051D3943F9A8357ull, 255, 100, 0 },
++    { 0x3073E63CFBF19E80ull, 100, 75, 0 },
++    { 0x30A12D8F77DE3DE9ull, 98, 25, 0 },
++    { 0x30A44721F93EB783ull, 88, 50, 0 },
++    { 0x30D59930B83D1BB1ull, 34, 50, 0 },
++    { 0x31075628968C6ADFull, 160, 50, 1 },
++    { 0x311D12A368AF47BBull, 255, 100, 0 },
++    { 0x3140835F7587D1C1ull, 560, 50, 1 },
++    { 0x31451963664367A1ull, 278, 100, 0 },
++    { 0x3151CE2CECD1EDF3ull, 212, 50, 0 },
++    { 0x3159354BEBE6DADEull, 160, 50, 1 },
++    { 0x3174C8E64EA192F5ull, 283, 50, 0 },
++    { 0x3186FAAB2912FEECull, 832, 50, 0 },
++    { 0x3189E4A45DAAFB3Dull, 160, 50, 1 },
++    { 0x31A7901E69245349ull, 421, 50, 0 },
++    { 0x31ADE0B9E242576Bull, 512, 50, 0 },
++    { 0x31E663ADF85014C4ull, 65, 50, 0 },
++    { 0x31F886047F8547AEull, 512, 50, 0 },
++    { 0x322FBC44B42AB973ull, 58, 50, 0 },
++    { 0x32BE72DCA7D1B494ull, 76, 33, 0 },
++    { 0x32CFD9FA50AB71E1ull, 78, 50, 0 },
++    { 0x33356E98BB7852C0ull, 705, 100, 0 },
++    { 0x3363BD2F43CFFBA5ull, 135, 50, 0 },
++    { 0x3368E49FF8C0ABCFull, 75, 62, 0 },
++    { 0x337835DBAD2D7D84ull, 54, 50, 0 },
++    { 0x33A713E1F82B2244ull, 97, 50, 0 },
++    { 0x33B7FC2DC4F6EF00ull, 82, 67, 0 },
++    { 0x33BE7660F913CEEAull, 96, 50, 0 },
++    { 0x33D0C60245A584A0ull, 112, 50, 0 },
++    { 0x33E6FE2CDED599E4ull, 55, 50, 0 },
++    { 0x33F517FFEBE5054Cull, 255, 100, 0 },
++    { 0x3407729A35791A26ull, 832, 50, 0 },
++    { 0x34586DBDA1E9F747ull, 160, 50, 1 },
++    { 0x34738C5A730A6052ull, 98, 50, 0 },
++    { 0x348F4662BBF47570ull, 255, 100, 0 },
++    { 0x34A8207EC84B35E3ull, 6, 50, 0 },
++    { 0x353241436861A999ull, 160, 50, 1 },
++    { 0x3627E453BCF2C890ull, 960, 50, 0 },
++    { 0x362C31C00C8DEE97ull, 160, 50, 0 },
++    { 0x36374879804994F8ull, 79, 50, 0 },
++    { 0x364C49ECEA5E9296ull, 160, 50, 1 },
++    { 0x3655F0FF3964DD40ull, 33, 50, 0 },
++    { 0x36D0FBB68FFFA968ull, 512, 50, 0 },
++    { 0x36D280A5B8549EF8ull, 32, 50, 0 },
++    { 0x37004EFE04E6E863ull, 160, 50, 1 },
++    { 0x3701749745B964D7ull, 255, 100, 0 },
++    { 0x37381D23A0532A12ull, 256, 50, 0 },
++    { 0x374AF2565D269B5Full, 89, 75, 0 },
++    { 0x37633DFC04A9F52Cull, 338, 100, 0 },
++    { 0x37A4249FB7B4526Aull, 96, 50, 0 },
++    { 0x37A5B955D8E97F45ull, 273, 50, 0 },
++    { 0x37AE894B1BCBC318ull, 256, 50, 0 },
++    { 0x37CD8E80C3A14210ull, 255, 100, 0 },
++    { 0x37F2DD0F2E1A3F63ull, 73, 50, 0 },
++    { 0x383552D0DFE91E5Bull, 275, 100, 0 },
++    { 0x38B5A76BC1212C69ull, 256, 50, 0 },
++    { 0x38EB7514F01BBB2Eull, 48, 50, 0 },
++    { 0x390EA689224FFD7Cull, 122, 50, 0 },
++    { 0x3921B0FA72ED47F0ull, 95, 67, 0 },
++    { 0x39231FC881F33B80ull, 160, 50, 1 },
++    { 0x3926EEFFDC7C4CA2ull, 960, 50, 0 },
++    { 0x393D64EF452E611Aull, 43, 100, 0 },
++    { 0x398508E1263DD6D4ull, 254, 100, 0 },
++    { 0x398A4C5BADF1560Dull, 277, 100, 0 },
++    { 0x39949DA7A7C98B29ull, 32, 50, 0 },
++    { 0x39A99CE104406CB3ull, 85, 34, 0 },
++    { 0x39B0FD2CE22A1297ull, 250, 50, 0 },
++    { 0x39F572A1E0CCB51Cull, 85, 50, 0 },
++    { 0x3A1583DDEB66CD45ull, 960, 50, 0 },
++    { 0x3A2F12668A329FB4ull, 102, 33, 0 },
++    { 0x3A3341E9FC56D351ull, 199, 50, 0 },
++    { 0x3A99C92C547740BBull, 512, 50, 0 },
++    { 0x3A9A65510E01003Full, 960, 50, 0 },
++    { 0x3AB7AAC860C22B1Cull, 107, 50, 0 },
++    { 0x3ABC3332E0E7F91Cull, 110, 50, 0 },
++    { 0x3ACECD50E834F0DDull, 65, 50, 0 },
++    { 0x3B35F0A54403FB38ull, 976, 50, 0 },
++    { 0x3B4185F91415152Dull, 79, 50, 0 },
++    { 0x3B4458FACE5A71C9ull, 253, 100, 0 },
++    { 0x3B6AA3DC7B0801F3ull, 317, 50, 0 },
++    { 0x3B6CA9FF5FA69A66ull, 256, 50, 0 },
++    { 0x3BA4092A07AB72ABull, 109, 50, 0 },
++    { 0x3BD975671A25955Full, 277, 100, 0 },
++    { 0x3C2517B959693DD3ull, 135, 50, 0 },
++    { 0x3C54F062FED96BD1ull, 88, 50, 0 },
++    { 0x3C63396D03A7FB7Full, 91, 75, 0 },
++    { 0x3C831269F26E518Cull, 51, 50, 0 },
++    { 0x3C9D19BCDC2BBF02ull, 275, 100, 0 },
++    { 0x3CB2874D8C75DB6Bull, 254, 100, 0 },
++    { 0x3D0C3A663F253E5Eull, 82, 50, 0 },
++    { 0x3D1DBDFD427B2085ull, 160, 50, 1 },
++    { 0x3D20A11BA8D86AABull, 107, 50, 0 },
++    { 0x3D5E5F70D3A212F7ull, 39, 43, 0 },
++    { 0x3D7CFBAA597CBEECull, 160, 50, 1 },
++    { 0x3DBED6194A2BCADEull, 976, 50, 0 },
++    { 0x3DDCD13240D96C8Bull, 119, 50, 0 },
++    { 0x3DF5D2AF93EDD6E5ull, 96, 50, 0 },
++    { 0x3E3A2C87289D9C6Eull, 160, 50, 1 },
++    { 0x3E6E9E990FA86917ull, 160, 50, 1 },
++    { 0x3E7879297B9BBAC7ull, 94, 50, 0 },
++    { 0x3E9C41587CA5531Bull, 84, 67, 0 },
++    { 0x3F77A660A5CFB128ull, 987, 100, 0 },
++    { 0x3F9AF1BFF64ED75Cull, 256, 50, 0 },
++    { 0x3FBA91BC62B8993Full, 292, 100, 0 },
++    { 0x3FC6D69BF6596D3Full, 256, 50, 0 },
++    { 0x3FE0FB666D5D937Cull, 88, 100, 0 },
++    { 0x3FF225EB740E928Cull, 67, 50, 0 },
++    { 0x400257C928390CA3ull, 282, 100, 0 },
++    { 0x401014EC97F7E590ull, 96, 50, 0 },
++    { 0x4030AEDAF647435Cull, 55, 80, 0 },
++    { 0x4084C7D61E56825Bull, 59, 50, 0 },
++    { 0x40B753890FB3ECACull, 960, 50, 0 },
++    { 0x40B97E883A39FBC0ull, 54, 60, 0 },
++    { 0x41282A28146509CFull, 233, 50, 0 },
++    { 0x412BA39EA5D5B761ull, 512, 50, 0 },
++    { 0x4135D9A1B0FF3B9Cull, 67, 40, 0 },
++    { 0x4176C87C002B2848ull, 65, 50, 0 },
++    { 0x418ED6F8B4322DE7ull, 512, 50, 0 },
++    { 0x4191A946F14662AAull, 160, 50, 1 },
++    { 0x4194892669E800ACull, 45, 50, 0 },
++    { 0x41D76693DAAB45B9ull, 713, 100, 0 },
++    { 0x4207E6F6CBEA6683ull, 62, 50, 0 },
++    { 0x4207FD9F7789AD8Eull, 512, 50, 0 },
++    { 0x420A247797956162ull, 32, 50, 0 },
++    { 0x422DAA9276CD6A0Aull, 254, 100, 0 },
++    { 0x4232694A8DCCBAB1ull, 68, 60, 0 },
++    { 0x4247E18B52AAE212ull, 69, 50, 0 },
++    { 0x4271E70FC5635F31ull, 71, 50, 0 },
++    { 0x427A0FD1861C1AEEull, 151, 50, 0 },
++    { 0x427EF34DCF995463ull, 56, 50, 0 },
++    { 0x42BBC1D86FA259CDull, 48, 50, 0 },
++    { 0x42E5B6443AA20A41ull, 39, 42, 0 },
++    { 0x42F9561CAAC775D8ull, 120, 50, 0 },
++    { 0x42FA870A2482A413ull, 32, 50, 0 },
++    { 0x43681AC7CD1B6977ull, 256, 50, 0 },
++    { 0x4371E8FE781D479Cull, 278, 100, 0 },
++    { 0x43D8D15626EE353Eull, 284, 100, 0 },
++    { 0x43FE0083B87D04F4ull, 90, 100, 0 },
++    { 0x440664969206904Dull, 32, 50, 0 },
++    { 0x441BC7893348467Cull, 251, 50, 0 },
++    { 0x442B6F8B0352DC87ull, 976, 50, 0 },
++    { 0x444A55542EFFE2D7ull, 294, 100, 0 },
++    { 0x444EEF22D5F8C618ull, 512, 50, 0 },
++    { 0x4468F30F436FFB2Aull, 128, 50, 0 },
++    { 0x44B824E2C3563D59ull, 121, 50, 0 },
++    { 0x44C0FF9DBEE84857ull, 6, 50, 0 },
++    { 0x44C4C0A431045AB5ull, 70, 66, 0 },
++    { 0x44C6F9A0C683A6AAull, 256, 50, 0 },
++    { 0x45350D170A62D4BAull, 160, 50, 1 },
++    { 0x4546D4E4E9829687ull, 88, 67, 0 },
++    { 0x45511EA07BB6699Dull, 95, 50, 0 },
++    { 0x455325784B1AF7D9ull, 256, 50, 0 },
++    { 0x458F0645375FEA27ull, 128, 50, 0 },
++    { 0x45C1914A56B3B2B5ull, 512, 50, 0 },
++    { 0x45EAE18B84BF1489ull, 113, 66, 0 },
++    { 0x462867FB628D354Dull, 255, 100, 0 },
++    { 0x4652055C9AE055B6ull, 255, 100, 0 },
++    { 0x465BB538BF8D2416ull, 256, 50, 0 },
++    { 0x466343415E24F236ull, 99, 66, 0 },
++    { 0x4697BB903D8028E3ull, 255, 100, 0 },
++    { 0x46BD1F9D7FA96E51ull, 832, 50, 0 },
++    { 0x46D76D511F67E528ull, 160, 50, 1 },
++    { 0x46E088C262CB3392ull, 560, 50, 1 },
++    { 0x46EC11EBF0D2D3F4ull, 832, 50, 0 },
++    { 0x46F3E8B08F832136ull, 256, 50, 0 },
++    { 0x46F7FB926F1D0930ull, 254, 100, 0 },
++    { 0x46FB8EA32A3C45A9ull, 83, 84, 0 },
++    { 0x470068C1AD2400C1ull, 52, 60, 0 },
++    { 0x470159ACFC6EC7F8ull, 255, 100, 0 },
++    { 0x4749087AA1B304B3ull, 85, 50, 0 },
++    { 0x474A27377BE253D0ull, 560, 50, 1 },
++    { 0x47529F747A45E66Cull, 256, 50, 0 },
++    { 0x47593EA6BDCA3B9Dull, 512, 50, 0 },
++    { 0x475B1142335DFFC9ull, 167, 50, 0 },
++    { 0x47A2C1DA6634A8C4ull, 32, 50, 0 },
++    { 0x47ABFA3340030CCEull, 87, 50, 0 },
++    { 0x4810D3DDD436AF58ull, 256, 50, 0 },
++    { 0x4852966EEAA9FAE2ull, 256, 50, 0 },
++    { 0x48752859A293B9F3ull, 256, 50, 0 },
++    { 0x48D1DF28703637B2ull, 255, 100, 0 },
++    { 0x4910CA2EB59768EFull, 52, 50, 0 },
++    { 0x492A2A02B1AF8F37ull, 95, 75, 0 },
++    { 0x495B9C2D1FBB019Full, 255, 100, 0 },
++    { 0x49863B2B81CB944Eull, 6, 100, 0 },
++    { 0x499B332340DFDF8Aull, 90, 84, 0 },
++    { 0x49C1DF0EF10E0C3Dull, 118, 83, 0 },
++    { 0x49E6297034E2C913ull, 60, 50, 0 },
++    { 0x49FB829C77F600F8ull, 92, 63, 0 },
++    { 0x4A29D8DBB7D2E000ull, 960, 50, 0 },
++    { 0x4A47A9DE9E87C6AFull, 71, 50, 0 },
++    { 0x4A6AB2AEF78F10DAull, 256, 50, 0 },
++    { 0x4A8337F0A015E15Dull, 279, 50, 0 },
++    { 0x4A9214153548FBA8ull, 91, 84, 0 },
++    { 0x4AE3F2AAE424E7B3ull, 256, 50, 0 },
++    { 0x4AF7B24342E0B65Aull, 976, 50, 0 },
++    { 0x4AFAF8D719A2370Aull, 113, 34, 0 },
++    { 0x4AFCAAE4C3CC0712ull, 83, 75, 0 },
++    { 0x4B10A774BB980D82ull, 78, 100, 0 },
++    { 0x4B19B8728DD1096Dull, 60, 50, 0 },
++    { 0x4B2161A6BE88DA01ull, 243, 50, 0 },
++    { 0x4B3A7D237ECBAACEull, 253, 100, 0 },
++    { 0x4B4154A1A362F053ull, 96, 67, 0 },
++    { 0x4B42563A2EBA13B6ull, 832, 50, 0 },
++    { 0x4B7F0B66A47C2550ull, 560, 50, 1 },
++    { 0x4B94CD13A892F9E0ull, 48, 50, 0 },
++    { 0x4BB0DAD6F98754EEull, 109, 50, 0 },
++    { 0x4C254D77889E536Dull, 97, 33, 0 },
++    { 0x4C314F6405BF1AD1ull, 96, 50, 0 },
++    { 0x4C67C6129458C38Aull, 50, 50, 0 },
++    { 0x4C6CBE88E41AB3FCull, 512, 50, 0 },
++    { 0x4C8DD9B2A99884D7ull, 77, 50, 0 },
++    { 0x4C9A247E136D64DAull, 225, 50, 0 },
++    { 0x4CDEA5864CA3AD68ull, 76, 50, 0 },
++    { 0x4D0690D8C2BC5367ull, 254, 100, 0 },
++    { 0x4D2217E6678F2B45ull, 512, 50, 0 },
++    { 0x4D28863898D6EC88ull, 160, 50, 1 },
++    { 0x4D3FAE1538507A5Full, 6, 50, 0 },
++    { 0x4D47C5C1C7465353ull, 256, 50, 0 },
++    { 0x4D5639C9EE712B34ull, 560, 50, 1 },
++    { 0x4D5D7B0A9C17FC06ull, 976, 50, 0 },
++    { 0x4D61094E5D9FDE52ull, 192, 50, 0 },
++    { 0x4D6D61C1585D4B9Bull, 253, 100, 0 },
++    { 0x4D8B8C220DD89C27ull, 160, 50, 1 },
++    { 0x4DA95AC4220374C3ull, 160, 50, 1 },
++    { 0x4E61A84082C0201Aull, 50, 50, 0 },
++    { 0x4EC833602F88667Cull, 100, 50, 0 },
++    { 0x4EE4E3E9EE5AC319ull, 160, 50, 1 },
++    { 0x4F1964B6A88E30DAull, 90, 67, 0 },
++    { 0x4F1E6D16860C333Cull, 6, 100, 0 },
++    { 0x4F294474F5B62309ull, 512, 50, 0 },
++    { 0x4F2F4FA2E0618891ull, 51, 50, 0 },
++    { 0x4F2FC2692A0EEC37ull, 256, 50, 0 },
++    { 0x4F8704EC8E55451Cull, 83, 83, 0 },
++    { 0x4FAAC0145B5FF19Dull, 192, 50, 0 },
++    { 0x4FFA570380B3348Cull, 960, 50, 0 },
++    { 0x4FFBAD4151E565D0ull, 192, 50, 0 },
++    { 0x50175D8E796C4433ull, 84, 75, 0 },
++    { 0x503A0D79C186669Eull, 94, 100, 0 },
++    { 0x50876BD7B3047C3Eull, 512, 50, 0 },
++    { 0x509BDD09D286755Eull, 211, 50, 0 },
++    { 0x50A512B134698C88ull, 937, 100, 0 },
++    { 0x5109BB742F44068Dull, 145, 50, 0 },
++    { 0x511A469940D1E237ull, 32, 50, 0 },
++    { 0x51345E97002B505Full, 255, 100, 0 },
++    { 0x514FF863B45B34C0ull, 58, 50, 0 },
++    { 0x516FE07C2D16468Dull, 256, 50, 0 },
++    { 0x51F25432F3B010C6ull, 50, 50, 0 },
++    { 0x51FE76E4995BC31Dull, 133, 50, 0 },
++    { 0x5237EFDD857DAFD8ull, 103, 50, 0 },
++    { 0x5273251EFCE8D26Bull, 54, 58, 0 },
++    { 0x52779F56ACE4C76Dull, 560, 50, 1 },
++    { 0x52D43F182DC01149ull, 224, 50, 0 },
++    { 0x5310DCDE3B0F372Aull, 78, 50, 0 },
++    { 0x531656820FC9F50Eull, 67, 40, 0 },
++    { 0x532AE3380C91E315ull, 255, 100, 0 },
++    { 0x5334DEF425F18647ull, 40, 50, 0 },
++    { 0x53701D458DD3675Dull, 261, 50, 0 },
++    { 0x53A423B4F2D176C0ull, 192, 50, 0 },
++    { 0x53C585BEE63BDBEFull, 64, 50, 0 },
++    { 0x53CCD5778C1CEE3Full, 53, 50, 0 },
++    { 0x5405519139F5220Full, 32, 50, 0 },
++    { 0x5440778EDCDB47CCull, 77, 75, 0 },
++    { 0x54465ACC8A7427C0ull, 276, 100, 0 },
++    { 0x5447E38CF044130Bull, 40, 50, 1 },
++    { 0x544F5E9BE6AA06B9ull, 286, 100, 0 },
++    { 0x546A4D04C313A701ull, 256, 50, 0 },
++    { 0x5481522E726F25BEull, 79, 75, 0 },
++    { 0x548FAE27FB72AC87ull, 560, 50, 1 },
++    { 0x54A5F9E4838D9687ull, 254, 100, 0 },
++    { 0x54C25F1AC6B8F873ull, 128, 50, 0 },
++    { 0x54E89AEA8BBB6E19ull, 105, 50, 0 },
++    { 0x54EA07D7513F5ED2ull, 160, 50, 1 },
++    { 0x5519A5063A7DDE5Full, 87, 50, 0 },
++    { 0x552195D5D5175D37ull, 287, 100, 0 },
++    { 0x554938473A84E620ull, 93, 75, 0 },
++    { 0x5553FF11B79A8D9Dull, 960, 50, 0 },
++    { 0x557E6D1298D1154Full, 253, 100, 0 },
++    { 0x55B17E737661CFD2ull, 256, 50, 0 },
++    { 0x55BD100494D36B6Dull, 160, 50, 1 },
++    { 0x55EB493233561DA6ull, 987, 100, 0 },
++    { 0x55F3E6CF3959BCD3ull, 160, 50, 1 },
++    { 0x563836EBFEE30729ull, 6, 50, 0 },
++    { 0x563DDD53BF8791BCull, 960, 50, 0 },
++    { 0x566DFD86721FAC1Dull, 32, 60, 0 },
++    { 0x56F0801C3C46FECEull, 976, 50, 0 },
++    { 0x56F43A847641DB1Aull, 90, 50, 0 },
++    { 0x57649F243DCEBC07ull, 69, 50, 0 },
++    { 0x5769DE8B3CC0C7E5ull, 40, 50, 1 },
++    { 0x577023DC7D72A3FBull, 99, 50, 0 },
++    { 0x5770525191D772A8ull, 90, 34, 0 },
++    { 0x57725C3F9F95B006ull, 32, 50, 0 },
++    { 0x5789ABDD84B4E15Dull, 64, 50, 0 },
++    { 0x578EB10CFBE69E7Aull, 52, 50, 0 },
++    { 0x57978A8C62BF3529ull, 256, 50, 0 },
++    { 0x57B994EBF2A6FA7Bull, 291, 100, 0 },
++    { 0x57CC61476ADCCB28ull, 512, 50, 0 },
++    { 0x57D97C18A885543Bull, 256, 50, 0 },
++    { 0x58065DFF77D4C203ull, 255, 100, 0 },
++    { 0x584808B19797A5DCull, 256, 50, 0 },
++    { 0x586DC8C7204A539Aull, 54, 33, 0 },
++    { 0x58746AC684952CC9ull, 253, 100, 0 },
++    { 0x589916760D160ADCull, 560, 50, 1 },
++    { 0x58B7C3C2C873059Aull, 95, 100, 0 },
++    { 0x58E0F9B7547CB47Bull, 32, 50, 0 },
++    { 0x58F3D2005673B6D6ull, 256, 50, 0 },
++    { 0x5904822333BA7288ull, 87, 75, 0 },
++    { 0x592E070BB0274F66ull, 256, 50, 0 },
++    { 0x597B65B5A62EEF9Dull, 253, 100, 0 },
++    { 0x599936EC5D59E7A4ull, 120, 50, 1 },
++    { 0x59C8D00547522B65ull, 160, 50, 1 },
++    { 0x5A7A7145841EEB75ull, 82, 100, 0 },
++    { 0x5AF1FC25A0D3D9F2ull, 86, 75, 0 },
++    { 0x5B0775319108F3A6ull, 92, 83, 0 },
++    { 0x5B09EAC38B403891ull, 976, 50, 0 },
++    { 0x5B3A6FB43C3F2BCDull, 93, 50, 0 },
++    { 0x5B4778CB4392AF77ull, 40, 50, 1 },
++    { 0x5B973A6896BFC379ull, 192, 50, 0 },
++    { 0x5BC22145066D840Full, 336, 100, 0 },
++    { 0x5C207A69BB2D63C2ull, 278, 100, 0 },
++    { 0x5C566867D3A8C6D5ull, 6, 100, 0 },
++    { 0x5C84788C6E1872E4ull, 253, 100, 0 },
++    { 0x5CB02DCA70FD5C82ull, 256, 50, 0 },
++    { 0x5CF8EB3342A0EC67ull, 256, 50, 0 },
++    { 0x5D3EE5917A19F0D1ull, 88, 50, 0 },
++    { 0x5D41ADCB9800486Aull, 160, 50, 1 },
++    { 0x5D70682FDB4A71F3ull, 84, 84, 0 },
++    { 0x5DA0124E62598E27ull, 49, 50, 0 },
++    { 0x5DB38F45FEF42048ull, 560, 50, 1 },
++    { 0x5E134C495FB7A58Cull, 101, 50, 0 },
++    { 0x5E322F1A4F3FAAABull, 64, 50, 0 },
++    { 0x5EA4896AF585BC75ull, 58, 50, 0 },
++    { 0x5F04F67F98EC2AC0ull, 512, 50, 0 },
++    { 0x5F39633491E1513Aull, 988, 100, 0 },
++    { 0x5F3C92F666611A88ull, 52, 50, 0 },
++    { 0x5F6A780245CEFC1Eull, 157, 25, 0 },
++    { 0x5F849BC0C6BDBF76ull, 512, 50, 0 },
++    { 0x5FB2E79887C43050ull, 253, 100, 0 },
++    { 0x5FCC3B4F407D0CADull, 976, 50, 0 },
++    { 0x5FDDA042FC08A136ull, 61, 50, 0 },
++    { 0x600228AF59442ADFull, 95, 75, 0 },
++    { 0x600275936C698D16ull, 94, 84, 0 },
++    { 0x6016CF3523C30B4Eull, 99, 50, 0 },
++    { 0x6045AD17D499CFE4ull, 85, 50, 0 },
++    { 0x6053ED382A96276Bull, 192, 50, 0 },
++    { 0x6071D1CF56CAC693ull, 67, 50, 0 },
++    { 0x607B21ED31F87801ull, 32, 50, 0 },
++    { 0x609C1D0EFE67BD02ull, 128, 50, 0 },
++    { 0x60B0CFA26F962EC2ull, 120, 50, 0 },
++    { 0x6118995EDFF777E6ull, 255, 100, 0 },
++    { 0x61373A8C106A8A3Eull, 49, 50, 0 },
++    { 0x618A7D1EE29F7E04ull, 71, 50, 0 },
++    { 0x61D61B2A542FD7F3ull, 512, 50, 0 },
++    { 0x61DA494896ADE7A0ull, 56, 83, 0 },
++    { 0x61F35A2ADCDA1385ull, 39, 42, 0 },
++    { 0x620F79EE2FD9DE43ull, 54, 40, 0 },
++    { 0x6230A7EA367A94FEull, 255, 100, 0 },
++    { 0x623F9BE23A98145Eull, 120, 75, 0 },
++    { 0x62804F1CBA35CC71ull, 560, 50, 1 },
++    { 0x62819E0A6B23BB02ull, 93, 100, 0 },
++    { 0x629CB595B664A018ull, 67, 50, 0 },
++    { 0x62A4D4583FD0EAA7ull, 254, 100, 0 },
++    { 0x62A618DE96554F3Bull, 80, 50, 0 },
++    { 0x62D16EA8A1A10A9Bull, 512, 50, 0 },
++    { 0x62D6BC32399942C0ull, 288, 100, 0 },
++    { 0x62E6753746B92F5Cull, 960, 50, 0 },
++    { 0x630A902FA2CB11C5ull, 128, 50, 0 },
++    { 0x6311104C0CE34BE6ull, 6, 50, 0 },
++    { 0x634C718EAF02B331ull, 255, 100, 0 },
++    { 0x6359D722F6C2BCFFull, 64, 50, 0 },
++    { 0x6384E9546A3D9EF6ull, 277, 100, 0 },
++    { 0x638AB31DEE3ADBE6ull, 960, 50, 0 },
++    { 0x63953F86A98F2B81ull, 75, 50, 0 },
++    { 0x63AF2BEC230015B5ull, 94, 83, 0 },
++    { 0x642ACB3547A8B26Bull, 76, 50, 0 },
++    { 0x6437637E13B26AF9ull, 101, 34, 0 },
++    { 0x6442A668E95AE6BAull, 84, 50, 0 },
++    { 0x64918F7A07265D40ull, 960, 50, 0 },
++    { 0x64A9AF83F870FB4Cull, 66, 50, 0 },
++    { 0x64B89E4D972C1988ull, 128, 50, 0 },
++    { 0x64E6E133791F18E0ull, 63, 50, 0 },
++    { 0x64FD358260B9881Dull, 48, 50, 0 },
++    { 0x65103AFFAC938F76ull, 46, 50, 0 },
++    { 0x65B47DB13C7567A0ull, 60, 50, 0 },
++    { 0x65CBEA749FC25E42ull, 52, 50, 0 },
++    { 0x65F3EEBDBDBEDADDull, 73, 50, 0 },
++    { 0x6664A6C58C9374EDull, 512, 50, 0 },
++    { 0x6695E33AA5028998ull, 140, 50, 0 },
++    { 0x66E06BF58B7718A0ull, 50, 50, 0 },
++    { 0x671127E52CC19FE0ull, 225, 50, 0 },
++    { 0x6715A627A3B9C13Eull, 32, 50, 0 },
++    { 0x671E023257F0199Full, 247, 50, 0 },
++    { 0x672B7A872E9BB735ull, 43, 100, 0 },
++    { 0x677AE3779C432209ull, 275, 50, 0 },
++    { 0x677B2B8C1D38446Cull, 58, 42, 0 },
++    { 0x6782ADCD56098BAAull, 53, 50, 0 },
++    { 0x678E07A91E4F7E6Dull, 78, 75, 0 },
++    { 0x679A58E78ADF1765ull, 95, 100, 0 },
++    { 0x67CC188084B87370ull, 255, 100, 0 },
++    { 0x681B4FF0054AEA8Aull, 128, 50, 0 },
++    { 0x68292487A52E4B32ull, 48, 40, 0 },
++    { 0x687B556BE058B654ull, 95, 50, 0 },
++    { 0x68A05D26EB7C6E72ull, 282, 100, 0 },
++    { 0x68A77B1DAD9E078Cull, 85, 100, 0 },
++    { 0x68ECC2ED30C55E15ull, 95, 100, 0 },
++    { 0x68F0C1402ACA9AC7ull, 59, 50, 0 },
++    { 0x690F5D5343E735ECull, 211, 50, 0 },
++    { 0x691F9D882EABFED5ull, 46, 50, 0 },
++    { 0x6928B8C1E9065D41ull, 95, 33, 0 },
++    { 0x692C9397F71DBAEDull, 192, 50, 0 },
++    { 0x692E349EFD14C60Full, 160, 50, 1 },
++    { 0x6935E331E88DFAF6ull, 114, 50, 0 },
++    { 0x694446090E3D7425ull, 832, 50, 0 },
++    { 0x6967C6D6D91AEFA7ull, 160, 50, 1 },
++    { 0x69A34CEEFC47A822ull, 512, 50, 0 },
++    { 0x69ED6818D6D5B4E8ull, 960, 50, 0 },
++    { 0x69F6A819C495B4AAull, 512, 50, 0 },
++    { 0x6A35E5B9CA49947Full, 560, 50, 1 },
++    { 0x6A4F3D94888C6F71ull, 832, 50, 0 },
++    { 0x6A6860E283EB1872ull, 160, 50, 1 },
++    { 0x6A76B7F1E0E4B577ull, 57, 57, 0 },
++    { 0x6A809C320E0D8067ull, 512, 50, 0 },
++    { 0x6A83893F0CDAED9Bull, 160, 50, 1 },
++    { 0x6AB0A493D1DB21BBull, 256, 50, 0 },
++    { 0x6AD9A8E96514E60Aull, 105, 50, 0 },
++    { 0x6AE9E11B20530A5Full, 256, 50, 0 },
++    { 0x6AF852EC13CFB22Bull, 145, 50, 0 },
++    { 0x6B0AB30239EF2F80ull, 94, 67, 0 },
++    { 0x6B1F650800B03C1Cull, 254, 100, 0 },
++    { 0x6B7E77DA3FAB52BBull, 263, 50, 0 },
++    { 0x6B83CDDAC4A69CDAull, 81, 50, 0 },
++    { 0x6B8B6CDF1CD2C949ull, 255, 100, 0 },
++    { 0x6B9015CB97150E8Dull, 160, 50, 1 },
++    { 0x6B9F117D0E6CE236ull, 89, 84, 0 },
++    { 0x6BA5C544035A69C4ull, 160, 50, 1 },
++    { 0x6BC21E8135FFC6AEull, 72, 50, 0 },
++    { 0x6BFB9352F271D03Eull, 255, 100, 0 },
++    { 0x6C5218AD7A3EF955ull, 254, 100, 0 },
++    { 0x6C6111E3D04D2963ull, 46, 50, 0 },
++    { 0x6C6BE37A6910FDE3ull, 157, 75, 0 },
++    { 0x6C6CD5D7DCE2743Cull, 122, 50, 0 },
++    { 0x6C6E75E7B9B18CC1ull, 98, 67, 0 },
++    { 0x6C7CA0943BF8F636ull, 256, 50, 0 },
++    { 0x6CA1FF5A2F49AC55ull, 86, 67, 0 },
++    { 0x6CC09DFDB3F48592ull, 74, 50, 0 },
++    { 0x6D5F760A216A63D4ull, 160, 50, 1 },
++    { 0x6D6BC35E742C24D0ull, 81, 67, 0 },
++    { 0x6D70E08A34FA3B59ull, 960, 50, 0 },
++    { 0x6DA16C55C563196Cull, 560, 50, 0 },
++    { 0x6DDFDD5FD97BAD6Full, 82, 50, 0 },
++    { 0x6DED9E275F9BE614ull, 256, 50, 0 },
++    { 0x6DEEB7FCABAE7B36ull, 67, 50, 0 },
++    { 0x6E074C08266E5DE4ull, 295, 50, 0 },
++    { 0x6E114CCDCBCB7A9Bull, 40, 50, 0 },
++    { 0x6E3ADD5598FD88E6ull, 94, 100, 0 },
++    { 0x6E545AFBA1B87431ull, 116, 50, 0 },
++    { 0x6E55004B22D08F17ull, 160, 50, 1 },
++    { 0x6E75E56A543E53BEull, 832, 50, 0 },
++    { 0x6E7A1463B9ACF2B9ull, 176, 54, 0 },
++    { 0x6E81D95501709978ull, 52, 50, 0 },
++    { 0x6EB44286F453DE07ull, 253, 100, 0 },
++    { 0x6ED8B0FF2CA33E02ull, 256, 50, 0 },
++    { 0x6EDB01695607A844ull, 976, 50, 0 },
++    { 0x6F352BA715D68E87ull, 203, 50, 0 },
++    { 0x6F3B07EBC89B779Full, 976, 50, 0 },
++    { 0x6F6A76AB5FE0B905ull, 255, 100, 0 },
++    { 0x6F8151F2ADD652B2ull, 290, 50, 0 },
++    { 0x6FBE5A43B209820Full, 254, 100, 0 },
++    { 0x6FC961B9AFF1A106ull, 255, 100, 0 },
++    { 0x6FFFB41039C3BF5Cull, 77, 50, 0 },
++    { 0x70142EEF7A7C3E27ull, 254, 100, 0 },
++    { 0x7024F9A5BBA91174ull, 160, 50, 1 },
++    { 0x7031393CB4FA5DFBull, 512, 50, 0 },
++    { 0x70482BCF2208F5D1ull, 101, 50, 0 },
++    { 0x704DE68A70F78036ull, 160, 50, 1 },
++    { 0x705681EBB12C1B94ull, 255, 100, 0 },
++    { 0x70A7604955BD2A97ull, 256, 50, 0 },
++    { 0x70AE9393121B4606ull, 167, 50, 0 },
++    { 0x70C11560E6F87B09ull, 512, 50, 0 },
++    { 0x70CFA8BD47406F18ull, 89, 50, 0 },
++    { 0x70E94F3DAEA9F673ull, 192, 50, 0 },
++    { 0x71149652828EE699ull, 97, 33, 0 },
++    { 0x711C018BA1E0E7FDull, 101, 33, 0 },
++    { 0x71359E524DE275EAull, 256, 50, 0 },
++    { 0x717D8B7C20F2EDEBull, 70, 60, 0 },
++    { 0x719DF5A56AB3AC39ull, 512, 50, 0 },
++    { 0x71ADA4719DA2C955ull, 76, 50, 0 },
++    { 0x71C58A689FD4ABD9ull, 181, 50, 0 },
++    { 0x71CA9DF3B8E92ECDull, 75, 50, 0 },
++    { 0x71CFAE86F5A89941ull, 560, 50, 1 },
++    { 0x71D84E92C865BF34ull, 96, 50, 0 },
++    { 0x720DB47476A76260ull, 174, 50, 0 },
++    { 0x723B32DFEF0441C3ull, 143, 50, 0 },
++    { 0x727102929B65D097ull, 960, 50, 0 },
++    { 0x7272347AE1C953CFull, 832, 50, 0 },
++    { 0x72758DE6DC60DF5Dull, 720, 100, 0 },
++    { 0x72A027DDFE787744ull, 254, 100, 0 },
++    { 0x72C9BDA8F5A59EAAull, 177, 50, 0 },
++    { 0x72D6BDECF336AE32ull, 85, 34, 0 },
++    { 0x72ED720B9AADB331ull, 62, 50, 0 },
++    { 0x731E482BA8E62067ull, 275, 100, 0 },
++    { 0x736DF697AC4F97ACull, 305, 50, 0 },
++    { 0x73834AFB87B8E2B6ull, 560, 50, 1 },
++    { 0x739DC0D22B2920AAull, 94, 84, 0 },
++    { 0x73F00F15DBFDEF08ull, 200, 50, 0 },
++    { 0x74485D398A2A9A37ull, 292, 100, 0 },
++    { 0x7458D424277163E5ull, 279, 100, 0 },
++    { 0x74913D1CB838709Cull, 235, 50, 0 },
++    { 0x74C8133BAFC97DC0ull, 160, 50, 1 },
++    { 0x75527B60A95992D8ull, 960, 50, 0 },
++    { 0x75721C59D3703B5Cull, 33, 45, 0 },
++    { 0x75C39334EB489B07ull, 81, 75, 0 },
++    { 0x75E2888864DD0ED2ull, 43, 50, 0 },
++    { 0x7620A5532EE83B4Cull, 255, 100, 0 },
++    { 0x7639F65B0720ADB1ull, 327, 50, 0 },
++    { 0x7699AC166E79CD49ull, 185, 50, 0 },
++    { 0x76A1C1E2992443C9ull, 75, 50, 0 },
++    { 0x76A3CBBDB86B43D1ull, 96, 50, 0 },
++    { 0x76C10A22B5375870ull, 255, 100, 0 },
++    { 0x76E0803E1B39092Bull, 256, 50, 0 },
++    { 0x76FFF0682B906360ull, 53, 50, 0 },
++    { 0x771069732458BFDDull, 256, 50, 0 },
++    { 0x772B974890DEEE1Cull, 512, 50, 0 },
++    { 0x774C4F93F26218B0ull, 255, 100, 0 },
++    { 0x7761606540ABF9E0ull, 200, 50, 0 },
++    { 0x7777E4487C1628DCull, 315, 50, 0 },
++    { 0x77842E81336E3C16ull, 220, 50, 0 },
++    { 0x77AA9F16490DFC34ull, 6, 50, 0 },
++    { 0x77D78DAF5D4CD23Dull, 960, 50, 0 },
++    { 0x77EA2416F3FC1590ull, 32, 50, 0 },
++    { 0x7810A96DE82291E0ull, 512, 50, 0 },
++    { 0x78301435A7308A1Dull, 97, 50, 0 },
++    { 0x784BA4B38E36A525ull, 70, 66, 0 },
++    { 0x785D6FEA4779C1F1ull, 70, 50, 0 },
++    { 0x7893A25F3CB4812Eull, 160, 50, 1 },
++    { 0x789A653B817D3D33ull, 192, 50, 0 },
++    { 0x790C40631534286Full, 160, 50, 1 },
++    { 0x7922933E63468B4Dull, 146, 50, 0 },
++    { 0x79A97F3D44A992BAull, 126, 50, 0 },
++    { 0x79AF7D5A02164F98ull, 94, 50, 0 },
++    { 0x79DC5185254EA051ull, 85, 75, 0 },
++    { 0x79DEE466BC91A467ull, 61, 50, 0 },
++    { 0x7A00CC32F6E725EAull, 96, 50, 0 },
++    { 0x7A22246F2391F73Cull, 976, 50, 0 },
++    { 0x7A45DE45621BD5DEull, 179, 50, 0 },
++    { 0x7A5B185C29F7342Eull, 160, 50, 1 },
++    { 0x7A7E6E8B50AADF0Cull, 92, 75, 0 },
++    { 0x7AAA8D5BB393A40Full, 194, 50, 0 },
++    { 0x7ABB6AAB0DD52CE8ull, 256, 50, 0 },
++    { 0x7B00F80D2E65DD70ull, 161, 50, 0 },
++    { 0x7B026FA312646FF8ull, 255, 100, 0 },
++    { 0x7B13802A4562E11Full, 94, 67, 0 },
++    { 0x7B436B18E931867Full, 160, 50, 0 },
++    { 0x7B5AEB5128B451EFull, 256, 50, 0 },
++    { 0x7B6EFA41CA80C025ull, 160, 50, 1 },
++    { 0x7B778C51933E56EEull, 113, 50, 0 },
++    { 0x7B90FE2C06F9E0C9ull, 83, 50, 0 },
++    { 0x7B9897F5D21C9BAEull, 251, 50, 0 },
++    { 0x7BA3C14708651497ull, 6, 100, 0 },
++    { 0x7BB53EA5EC591C93ull, 86, 50, 0 },
++    { 0x7BE92D891D83E87Eull, 92, 67, 0 },
++    { 0x7C0FD00CC058ED9Full, 224, 50, 0 },
++    { 0x7C2127F9ED0A4152ull, 94, 83, 0 },
++    { 0x7C2FFD7566F4454Eull, 88, 50, 0 },
++    { 0x7C3E9825B4364C94ull, 108, 50, 0 },
++    { 0x7C61179EA6D8F3F0ull, 160, 50, 1 },
++    { 0x7C67827C9D4E3782ull, 960, 50, 0 },
++    { 0x7CAAB57480D42F4Bull, 192, 50, 0 },
++    { 0x7CD87AB4C2C2DEF9ull, 160, 50, 1 },
++    { 0x7D1285E68FC7567Eull, 82, 67, 0 },
++    { 0x7D2953392E5875BEull, 71, 50, 0 },
++    { 0x7D2B7EFA85C493E6ull, 40, 50, 1 },
++    { 0x7D3F6DEC281F36E7ull, 136, 50, 0 },
++    { 0x7D53DD36D3B855BAull, 192, 50, 0 },
++    { 0x7D7DE0AF78BF043Cull, 81, 75, 0 },
++    { 0x7D891326BF0AEF53ull, 256, 50, 0 },
++    { 0x7DDA70E836A6BC91ull, 512, 50, 0 },
++    { 0x7DE736AF9B082E5Full, 32, 50, 0 },
++    { 0x7DF64A2C6C7604C3ull, 254, 100, 0 },
++    { 0x7E1203D764C3CB16ull, 832, 50, 0 },
++    { 0x7E6724F9FAA6C0C7ull, 976, 50, 0 },
++    { 0x7E7C860CCE6228A8ull, 93, 83, 0 },
++    { 0x7EAF7161F1D07F6Full, 193, 50, 0 },
++    { 0x7EB88FA4BEECE924ull, 832, 50, 0 },
++    { 0x7EBA20A864B7E59Cull, 70, 38, 0 },
++    { 0x7ECD477855854B2Full, 256, 50, 0 },
++    { 0x7ED28FE927F07050ull, 176, 54, 0 },
++    { 0x7EE0A8BC0D9DC338ull, 32, 50, 0 },
++    { 0x7EE5C6D1D9DF4724ull, 32, 50, 0 },
++    { 0x7EE5E3C8CD79D2C8ull, 256, 50, 0 },
++    { 0x7F0A5F1427372E8Full, 32, 50, 0 },
++    { 0x7F119D5C070D6868ull, 80, 75, 0 },
++    { 0x7F19800F2B06B70Bull, 128, 50, 0 },
++    { 0x7F1BD82719704CCFull, 164, 50, 0 },
++    { 0x7F5C4DEF4764AF1Full, 96, 50, 0 },
++    { 0x7F7B369CBE11D737ull, 976, 50, 0 },
++    { 0x7FDE14CED09A08C9ull, 438, 50, 0 },
++    { 0x7FEA296C16E1A305ull, 90, 50, 0 },
++    { 0x7FFCC97311C0B28Full, 976, 50, 0 },
++    { 0x8013056BA30124A3ull, 256, 50, 0 },
++    { 0x80C726844686836Bull, 6, 100, 0 },
++    { 0x80FEFC5341D558CAull, 254, 100, 0 },
++    { 0x814AD87FD7EED6ACull, 94, 100, 0 },
++    { 0x81795736A737824Eull, 105, 33, 0 },
++    { 0x81926EBC93EB1A5Dull, 512, 50, 0 },
++    { 0x81988C6461830404ull, 512, 50, 0 },
++    { 0x81A81C82081EB720ull, 255, 100, 0 },
++    { 0x81C4EEF41659FE1Full, 154, 50, 0 },
++    { 0x81E6042FEE6D35A5ull, 79, 100, 0 },
++    { 0x8230EC6E17249703ull, 128, 50, 0 },
++    { 0x825ED4996299BA17ull, 211, 50, 0 },
++    { 0x82D589CEE79B1416ull, 275, 100, 0 },
++    { 0x83054B90DE4D07F5ull, 68, 50, 0 },
++    { 0x830F9120173CB41Full, 232, 50, 0 },
++    { 0x8329EE63C25D00BFull, 160, 50, 1 },
++    { 0x8394C33F024D9C94ull, 560, 50, 1 },
++    { 0x8399D210B668B779ull, 34, 50, 0 },
++    { 0x83B074A43ACAEB9Full, 256, 50, 0 },
++    { 0x83E7462204D2B534ull, 158, 50, 0 },
++    { 0x8423337ADC686F34ull, 227, 50, 0 },
++    { 0x8450D453013D9356ull, 560, 50, 1 },
++    { 0x845CD844BABD14B9ull, 256, 50, 0 },
++    { 0x84E71861325CBB06ull, 128, 50, 0 },
++    { 0x84EEA9357FAF1A08ull, 76, 50, 0 },
++    { 0x8505F86204989FF6ull, 221, 100, 0 },
++    { 0x851DA6FE5E90C68Full, 256, 50, 0 },
++    { 0x8525BD3405BEEB13ull, 96, 50, 0 },
++    { 0x85622073AD6C3931ull, 36, 50, 0 },
++    { 0x85AE46781FF408BEull, 92, 75, 0 },
++    { 0x85AED34A968AE537ull, 90, 50, 0 },
++    { 0x85C7069FDD737443ull, 112, 25, 0 },
++    { 0x85CF4948CDFEE5BFull, 54, 50, 0 },
++    { 0x85EC052097ACC696ull, 128, 50, 0 },
++    { 0x85F839B1F2D0263Full, 6, 71, 0 },
++    { 0x85FA22AAB6A526F0ull, 976, 50, 0 },
++    { 0x860D91D241DD8DC1ull, 160, 50, 1 },
++    { 0x8618A36B3B0458BFull, 6, 50, 0 },
++    { 0x866119D24B43245Dull, 209, 50, 0 },
++    { 0x86EB2D0AABEA501Dull, 708, 100, 0 },
++    { 0x86F3DA4845790634ull, 40, 50, 1 },
++    { 0x872FA0CB9DA61C94ull, 173, 50, 0 },
++    { 0x874CFCC5E0C4704Eull, 103, 50, 0 },
++    { 0x877ECEC83FC673CBull, 251, 50, 0 },
++    { 0x87963F085D80B9D5ull, 84, 50, 0 },
++    { 0x879ED9E35BA14589ull, 560, 50, 0 },
++    { 0x87D3D75CE8625BB3ull, 256, 50, 0 },
++    { 0x87E5A7ADD7E83737ull, 84, 50, 0 },
++    { 0x881639796F37FCCCull, 71, 100, 0 },
++    { 0x8844B134986FC562ull, 129, 50, 0 },
++    { 0x886F6246F4907A4Dull, 160, 50, 1 },
++    { 0x887F863925812121ull, 960, 50, 0 },
++    { 0x88AB700C0A72C9DBull, 116, 50, 0 },
++    { 0x88F44E226E86B1F2ull, 512, 50, 0 },
++    { 0x88FE2C0CD673DE0Full, 82, 84, 0 },
++    { 0x8927A664B7DCAA76ull, 203, 50, 0 },
++    { 0x893A59698A3A5AD7ull, 94, 67, 0 },
++    { 0x895407610EFB1E20ull, 160, 50, 1 },
++    { 0x8976B27C7CF9C10Aull, 41, 50, 0 },
++    { 0x897FE808E19D4A91ull, 70, 50, 0 },
++    { 0x89BE01F908502800ull, 560, 50, 1 },
++    { 0x89EA4FB7BC939B28ull, 135, 50, 0 },
++    { 0x8A021497C15E2B92ull, 160, 50, 1 },
++    { 0x8A112D4C1B81D718ull, 960, 50, 0 },
++    { 0x8A1A877073ABDED1ull, 126, 100, 0 },
++    { 0x8A4EE2F9B197AEE3ull, 512, 50, 0 },
++    { 0x8A522FC8A4B73E18ull, 73, 50, 0 },
++    { 0x8A9C1A46BCAE616Bull, 95, 75, 0 },
++    { 0x8AC6F9BF3FA8EEB1ull, 91, 75, 0 },
++    { 0x8AD151F1E92A85C7ull, 95, 100, 0 },
++    { 0x8AEE17706C34BB4Cull, 290, 50, 0 },
++    { 0x8B1974F84A974E4Cull, 179, 50, 0 },
++    { 0x8B2547AFF728BAA3ull, 40, 50, 1 },
++    { 0x8B2F1CF51C5E9C03ull, 960, 50, 0 },
++    { 0x8BA7BA3C23C52F61ull, 74, 38, 0 },
++    { 0x8C3F934D72FA04B0ull, 83, 33, 0 },
++    { 0x8C707692FBBB2F88ull, 254, 100, 0 },
++    { 0x8C8DBD7A8EC8D823ull, 96, 50, 0 },
++    { 0x8C9D29D1165A127Aull, 128, 50, 0 },
++    { 0x8CB7B9DBD6873364ull, 97, 50, 0 },
++    { 0x8CBF0EAB401687E7ull, 96, 50, 0 },
++    { 0x8CE7807F8D1B29EBull, 48, 50, 0 },
++    { 0x8CF19F537F76E189ull, 85, 87, 0 },
++    { 0x8CF4A44A0B6FD051ull, 34, 50, 0 },
++    { 0x8D0ACB8368AF657Full, 93, 50, 0 },
++    { 0x8D2AE45041EA621Aull, 42, 50, 0 },
++    { 0x8D4376B8081EB48Aull, 832, 50, 0 },
++    { 0x8DD08E6D34130ACFull, 55, 30, 0 },
++    { 0x8DD53AB3E5656EE6ull, 68, 50, 0 },
++    { 0x8DDDC580650825D8ull, 128, 50, 0 },
++    { 0x8DEC53046228AC5Bull, 65, 38, 0 },
++    { 0x8E1A24AFA5FEDA21ull, 107, 66, 0 },
++    { 0x8E3E6E4F6F608F79ull, 79, 75, 0 },
++    { 0x8E7E9A983D8AABAEull, 174, 50, 0 },
++    { 0x8EA53FFD43457220ull, 976, 50, 0 },
++    { 0x8EC8F1267C888758ull, 62, 40, 0 },
++    { 0x8EDC13BE21DBC953ull, 131, 50, 0 },
++    { 0x8F0F3A8E79B0E8B1ull, 217, 100, 0 },
++    { 0x8F5B067DAF1781E7ull, 67, 50, 0 },
++    { 0x8F7F664A4DF29E6Bull, 512, 50, 0 },
++    { 0x8F916D9BB4F9A88Bull, 107, 33, 0 },
++    { 0x8F9D00AABEED5E6Bull, 256, 50, 0 },
++    { 0x8FB9D3AB1DAE453Bull, 203, 50, 0 },
++    { 0x8FD10A62EAB11F1Bull, 95, 100, 0 },
++    { 0x9016EF86AEAEEF3Bull, 512, 50, 0 },
++    { 0x906B990F073FDB46ull, 278, 100, 0 },
++    { 0x9082A2DAE7C72F45ull, 160, 50, 1 },
++    { 0x90B0378161F2F25Cull, 512, 50, 0 },
++    { 0x90B1882A3B29B997ull, 297, 100, 0 },
++    { 0x90C9508E6B40A911ull, 832, 50, 0 },
++    { 0x90CB5C8D5E1449B5ull, 56, 37, 0 },
++    { 0x90EE60210ECA6F24ull, 86, 83, 0 },
++    { 0x9136C030DD8F0448ull, 52, 50, 0 },
++    { 0x9163EC76F586628Dull, 512, 50, 0 },
++    { 0x91757B892C7BA8E6ull, 287, 100, 0 },
++    { 0x9199640C14AD28A9ull, 192, 50, 0 },
++    { 0x919A1B22F87C3EE1ull, 160, 50, 1 },
++    { 0x91A492979B649D8Bull, 293, 100, 0 },
++    { 0x91C237E030E251D8ull, 92, 66, 0 },
++    { 0x91C55844C4BB2968ull, 560, 50, 1 },
++    { 0x91DA817B6642B93Aull, 134, 50, 0 },
++    { 0x920A906AA33F3ED9ull, 512, 50, 0 },
++    { 0x921020C973DA3E6Bull, 254, 100, 0 },
++    { 0x9239AFD5C8E78292ull, 57, 38, 0 },
++    { 0x9244CE2FE98ED64Cull, 94, 83, 0 },
++    { 0x9255ACF984A0744Bull, 32, 50, 0 },
++    { 0x926607361E3D7AE0ull, 112, 50, 0 },
++    { 0x9267C9B6EB2F224Eull, 560, 50, 1 },
++    { 0x92A3EDEF0EEDA3CBull, 95, 50, 0 },
++    { 0x92E670BAB873CC65ull, 101, 66, 0 },
++    { 0x9321ACFE5EEAEF06ull, 6, 100, 0 },
++    { 0x93252D0AD94C5FC1ull, 255, 100, 0 },
++    { 0x93414CCB649A13F3ull, 79, 75, 0 },
++    { 0x938DC177FC69CBF9ull, 58, 50, 0 },
++    { 0x939E5317BABA4567ull, 512, 50, 0 },
++    { 0x940DF986BBB98153ull, 90, 67, 0 },
++    { 0x940FC3DEFC6DECEFull, 160, 50, 1 },
++    { 0x944350F9754EA644ull, 274, 100, 0 },
++    { 0x9486B955F7D1558Dull, 6, 50, 0 },
++    { 0x94A3A34175ED7254ull, 560, 50, 1 },
++    { 0x94B03759ABD9EB89ull, 173, 75, 0 },
++    { 0x94FDC72205416EEBull, 128, 50, 0 },
++    { 0x950ADAE655B526EEull, 48, 50, 0 },
++    { 0x9524E90D6A26B0B4ull, 65, 38, 0 },
++    { 0x9562769739EE123Eull, 97, 67, 0 },
++    { 0x957203F1C7806B97ull, 160, 50, 1 },
++    { 0x9594E2E20D06C39Cull, 160, 50, 1 },
++    { 0x95A3819522B208ADull, 74, 50, 0 },
++    { 0x95A57C55798752BAull, 96, 50, 0 },
++    { 0x95A9138DEE004788ull, 976, 50, 0 },
++    { 0x95B02CF0A381BB35ull, 255, 100, 0 },
++    { 0x96021CD435D4818Bull, 50, 58, 0 },
++    { 0x960B9358768F5394ull, 160, 50, 1 },
++    { 0x9611C65AF83006C9ull, 94, 50, 0 },
++    { 0x9639A5B0EEEB2CDDull, 93, 100, 0 },
++    { 0x96525C7127A694FFull, 103, 50, 0 },
++    { 0x9652687579E50887ull, 85, 50, 0 },
++    { 0x965633AE2CEED403ull, 38, 50, 0 },
++    { 0x9687221A9BF2F343ull, 71, 75, 0 },
++    { 0x96A3EB89C0A0005Eull, 560, 50, 1 },
++    { 0x96DEFD21799720D9ull, 187, 50, 0 },
++    { 0x96E0C42CAB9AED99ull, 293, 100, 0 },
++    { 0x97160F296343F28Eull, 960, 50, 0 },
++    { 0x971CD9B47A032622ull, 71, 50, 0 },
++    { 0x971E839B70AD0E7Full, 141, 50, 0 },
++    { 0x9720819A73CA88C0ull, 85, 50, 0 },
++    { 0x972772F8B0215F63ull, 64, 50, 0 },
++    { 0x9747F48F2F2ABF08ull, 82, 50, 0 },
++    { 0x976EB1EBEFD27884ull, 277, 50, 0 },
++    { 0x97B39C8BBE5CAAFBull, 87, 75, 0 },
++    { 0x97BB6D60BDF1B48Bull, 90, 50, 0 },
++    { 0x97FC33891CF725C8ull, 161, 50, 0 },
++    { 0x9824ED1643DCFCD5ull, 256, 50, 0 },
++    { 0x982F110B5796B0E3ull, 256, 50, 0 },
++    { 0x98381FB3035ABC8Dull, 256, 50, 0 },
++    { 0x9848D38CC78013C8ull, 160, 50, 1 },
++    { 0x9881968A16988434ull, 97, 33, 0 },
++    { 0x98825B9E923ECEA6ull, 97, 34, 0 },
++    { 0x98AECC818C45083Full, 165, 50, 0 },
++    { 0x98B7CF9F097C1B72ull, 243, 50, 0 },
++    { 0x9901581CA414D8A9ull, 323, 50, 0 },
++    { 0x990EB5721938A8BEull, 94, 50, 0 },
++    { 0x990FA02A4DECAA40ull, 82, 60, 0 },
++    { 0x9931963DC1312F38ull, 95, 83, 0 },
++    { 0x99AC89C9D732CEE9ull, 149, 50, 0 },
++    { 0x99E181FDC93EFD80ull, 86, 84, 0 },
++    { 0x9A161F465CCDBCF4ull, 88, 100, 0 },
++    { 0x9A9561EA8B274EBFull, 106, 50, 0 },
++    { 0x9AA8F6F2534DBE2Aull, 93, 100, 0 },
++    { 0x9AAB7933C503F27Cull, 108, 50, 0 },
++    { 0x9AC34C90F616A391ull, 253, 100, 0 },
++    { 0x9AC7D4ACC78728B4ull, 115, 50, 0 },
++    { 0x9ADBFC5C8DE33F6Bull, 976, 50, 0 },
++    { 0x9AFBF8C4EE617BC8ull, 56, 50, 0 },
++    { 0x9AFC206E8612FA93ull, 82, 50, 0 },
++    { 0x9AFDEEEC838B2E5Full, 120, 50, 1 },
++    { 0x9BC872D32A38769Eull, 102, 50, 0 },
++    { 0x9BE504370F227762ull, 91, 67, 0 },
++    { 0x9BE70B78EEE0992Bull, 255, 100, 0 },
++    { 0x9C2529BBF2181043ull, 254, 100, 0 },
++    { 0x9C3E281A77E26DDAull, 86, 67, 0 },
++    { 0x9CCA6667752B2A4Bull, 44, 50, 0 },
++    { 0x9CE10E3508B1A02Full, 160, 50, 1 },
++    { 0x9CE62462997939F8ull, 93, 50, 0 },
++    { 0x9CF1DB451279A93Full, 192, 50, 0 },
++    { 0x9D1BAEF5C88EEBA4ull, 256, 50, 0 },
++    { 0x9D3C3563F2BF54A9ull, 277, 50, 0 },
++    { 0x9D503F8E53DC9CB8ull, 94, 100, 0 },
++    { 0x9D5444A25C2FE03Cull, 120, 50, 1 },
++    { 0x9D5BF7A09280C398ull, 512, 50, 0 },
++    { 0x9D9EC0A99B71903Cull, 60, 50, 0 },
++    { 0x9DAE9CB6424E90CAull, 122, 50, 0 },
++    { 0x9DBE368A7214F8E7ull, 227, 50, 0 },
++    { 0x9E27486B123C4620ull, 81, 67, 0 },
++    { 0x9E4EB2AA9B81C75Cull, 79, 38, 0 },
++    { 0x9E692FD9BDB481C5ull, 65, 50, 0 },
++    { 0x9E884BCC2694F333ull, 256, 50, 0 },
++    { 0x9E8C5EAA2823BA66ull, 160, 50, 1 },
++    { 0x9EB4AABE901C0488ull, 96, 50, 0 },
++    { 0x9F3893A8379CEEFEull, 61, 50, 0 },
++    { 0x9F3D7D389A3B7717ull, 94, 83, 0 },
++    { 0x9F3F82F98A0CB1A8ull, 40, 50, 0 },
++    { 0x9F5CA2776F94EF71ull, 32, 50, 0 },
++    { 0x9F7EC2F8FB2FC988ull, 160, 50, 1 },
++    { 0x9FE577D3D9275596ull, 43, 50, 0 },
++    { 0x9FEED3CB2551112Aull, 275, 100, 0 },
++    { 0xA009A95869829034ull, 262, 50, 0 },
++    { 0xA016ED4A34B7780Aull, 189, 50, 0 },
++    { 0xA01ECAB3CA165939ull, 249, 50, 0 },
++    { 0xA028991A80BAE40Eull, 93, 67, 0 },
++    { 0xA04FA18987A9EADAull, 279, 100, 0 },
++    { 0xA05199AEF44F9BA8ull, 255, 100, 0 },
++    { 0xA06F11C5E3ECB12Bull, 936, 100, 0 },
++    { 0xA07499E639A63FF0ull, 160, 50, 1 },
++    { 0xA08D6B6ED8EF51E8ull, 32, 50, 0 },
++    { 0xA0970427B3962C91ull, 298, 100, 0 },
++    { 0xA0B75CC141B8E466ull, 160, 50, 1 },
++    { 0xA0C57D7D8542A282ull, 80, 75, 0 },
++    { 0xA0F09E96278F2C32ull, 256, 50, 0 },
++    { 0xA0F3EA62E2E457F5ull, 256, 50, 0 },
++    { 0xA11489F1DDBF2EBBull, 6, 50, 0 },
++    { 0xA120AD404B5F3220ull, 32, 50, 0 },
++    { 0xA12241DFF7FBECEBull, 162, 50, 0 },
++    { 0xA125FC60AC2400ADull, 32, 50, 0 },
++    { 0xA1269078FC769E88ull, 32, 50, 0 },
++    { 0xA16AD3F852D9506Aull, 832, 50, 0 },
++    { 0xA198DD4BB391F9B1ull, 160, 50, 1 },
++    { 0xA1B449A1EECB3732ull, 65, 50, 0 },
++    { 0xA1EE789A46717955ull, 211, 50, 0 },
++    { 0xA2555487F453ED9Aull, 255, 100, 0 },
++    { 0xA285F743F778DFBFull, 160, 50, 1 },
++    { 0xA2B4894C39C8B0BDull, 256, 50, 0 },
++    { 0xA2C87D5672BFE4B5ull, 256, 50, 0 },
++    { 0xA3008BFBF49C274Cull, 254, 100, 0 },
++    { 0xA32993B203D5519Dull, 256, 50, 0 },
++    { 0xA342BFDDD1BD2FF7ull, 321, 50, 0 },
++    { 0xA36626E482BA0D84ull, 96, 50, 0 },
++    { 0xA38280B207CD01ACull, 40, 50, 1 },
++    { 0xA38CD5A1410C987Cull, 160, 50, 1 },
++    { 0xA3D46C9ED0A5E298ull, 34, 50, 0 },
++    { 0xA3DDB8EA1647EA3Cull, 253, 100, 0 },
++    { 0xA3EC866D8ED5E28Aull, 254, 100, 0 },
++    { 0xA48A68271AF3D1B6ull, 145, 50, 0 },
++    { 0xA4ABAC29E404356Eull, 160, 50, 1 },
++    { 0xA4B47E3CBFA850AAull, 194, 50, 0 },
++    { 0xA4C0E4F5C130DD8Full, 160, 50, 1 },
++    { 0xA4CA02D047C4D293ull, 255, 100, 0 },
++    { 0xA526CEE470B9A324ull, 512, 50, 0 },
++    { 0xA53D17C3EA4453EFull, 87, 67, 0 },
++    { 0xA5A7ACE21DD39A9Aull, 6, 50, 0 },
++    { 0xA5C3A9FBC89318E0ull, 32, 50, 0 },
++    { 0xA5F23CC1C8F25126ull, 160, 50, 1 },
++    { 0xA624C8784BDB6FF9ull, 95, 75, 0 },
++    { 0xA646B29A2A121182ull, 560, 50, 1 },
++    { 0xA653B86B610E20AAull, 91, 83, 0 },
++    { 0xA681FFEFFF6FEEDEull, 58, 50, 0 },
++    { 0xA683570948B10F6Eull, 960, 50, 0 },
++    { 0xA6A4C5A7AF7212BFull, 76, 83, 0 },
++    { 0xA6B6F3F4DC87F132ull, 255, 100, 0 },
++    { 0xA6B733BBC0756E78ull, 256, 50, 0 },
++    { 0xA717DD0F4D22CCD1ull, 89, 75, 0 },
++    { 0xA728785A1681704Cull, 512, 50, 0 },
++    { 0xA74195061A6CA1F0ull, 255, 100, 0 },
++    { 0xA75E35C964C7D97Full, 98, 66, 0 },
++    { 0xA794D9EDB18E565Cull, 160, 50, 1 },
++    { 0xA7A652A0619859FFull, 32, 50, 0 },
++    { 0xA7DCDCE5467E7DFFull, 57, 38, 0 },
++    { 0xA822AA5C35F482ACull, 89, 50, 0 },
++    { 0xA82B1D9CF80C230Eull, 276, 100, 0 },
++    { 0xA857AD16F93B7337ull, 160, 50, 1 },
++    { 0xA85CB8C0269E7096ull, 536, 50, 0 },
++    { 0xA862A56522A90AA1ull, 120, 50, 1 },
++    { 0xA88B05DFF842EBFAull, 426, 50, 0 },
++    { 0xA8D579BD8DFD2592ull, 160, 50, 1 },
++    { 0xA8DCDA0A37AD7D0Cull, 305, 50, 0 },
++    { 0xA8DEE80147F80A39ull, 160, 50, 1 },
++    { 0xA8F9EF985F38308Aull, 60, 50, 0 },
++    { 0xA90DC51545C28CFEull, 281, 100, 0 },
++    { 0xA915BDB087610CD2ull, 86, 50, 0 },
++    { 0xA9598EA72008C3C8ull, 84, 50, 0 },
++    { 0xA95BBE05903D77D2ull, 120, 50, 1 },
++    { 0xA97778AB6C5E867Bull, 255, 100, 0 },
++    { 0xA98271282018E4A7ull, 283, 50, 0 },
++    { 0xA9A3E4A1CCAAE025ull, 215, 50, 0 },
++    { 0xA9B4E1ADF40F8E18ull, 960, 50, 0 },
++    { 0xA9D04BB0E665C011ull, 6, 50, 0 },
++    { 0xA9F0A1C712418B42ull, 99, 50, 0 },
++    { 0xAA07FE7638417991ull, 100, 50, 0 },
++    { 0xAA72E6B06DDCA44Full, 207, 50, 0 },
++    { 0xAAA6052E804A10DBull, 80, 75, 0 },
++    { 0xAAB2C70C0958F0B7ull, 255, 100, 0 },
++    { 0xAABC414F0431093Dull, 254, 100, 0 },
++    { 0xAADCD64D2F01C659ull, 243, 50, 0 },
++    { 0xAB2E9D32CCD47562ull, 512, 50, 0 },
++    { 0xAB3662285624ED3Dull, 87, 67, 0 },
++    { 0xAB669D3700D1F513ull, 147, 50, 0 },
++    { 0xAB83F5719A3D4900ull, 89, 83, 0 },
++    { 0xABC7FE92418F53A1ull, 79, 50, 0 },
++    { 0xABD37BB2740468E4ull, 57, 42, 0 },
++    { 0xABD57A41A07D9266ull, 100, 50, 0 },
++    { 0xAC0CEABB57C05644ull, 32, 50, 0 },
++    { 0xAC403D603B490945ull, 160, 50, 1 },
++    { 0xAC4869226BA0A930ull, 60, 50, 0 },
++    { 0xAC5C2F04EB064048ull, 512, 50, 0 },
++    { 0xAC603BF2BCAC4F63ull, 95, 50, 0 },
++    { 0xAC61A88C21EA8A0Aull, 255, 100, 0 },
++    { 0xAC844B1D5E8A805Full, 255, 100, 0 },
++    { 0xAC895564C9B37E72ull, 255, 100, 0 },
++    { 0xAC8CBBC8F09A3B67ull, 42, 50, 0 },
++    { 0xAC9CA2C94B17CF75ull, 255, 100, 0 },
++    { 0xACC8D8F3E8666455ull, 512, 50, 0 },
++    { 0xACD8783A902FC4EAull, 128, 50, 0 },
++    { 0xAD1456DC029570F3ull, 512, 50, 0 },
++    { 0xAD1A17F932F8AD87ull, 96, 50, 0 },
++    { 0xAD5C0DE147ADD4E9ull, 56, 40, 0 },
++    { 0xAD83D24A56640C4Aull, 160, 50, 1 },
++    { 0xADA41F6A91D7DADFull, 117, 50, 0 },
++    { 0xADC06D39EBBA6A91ull, 62, 50, 0 },
++    { 0xADDC2B61E929C906ull, 120, 50, 1 },
++    { 0xAE03C779F7DC2C02ull, 73, 83, 0 },
++    { 0xAE474B6CA0EA44C5ull, 136, 50, 0 },
++    { 0xAE6B29014E11D3D5ull, 106, 50, 0 },
++    { 0xAE6FC6405E6A20FAull, 512, 50, 0 },
++    { 0xAE7AC7C1F2F954EDull, 85, 50, 0 },
++    { 0xAE98A7A20F2999B3ull, 256, 50, 0 },
++    { 0xAEC121602D461C5Dull, 284, 100, 0 },
++    { 0xAF002AD28005EF5Full, 254, 100, 0 },
++    { 0xAF0141F2C78D8F75ull, 160, 50, 1 },
++    { 0xAF540FA5BD1A2CDBull, 256, 50, 0 },
++    { 0xAF577517C18C6484ull, 6, 50, 0 },
++    { 0xAF730040DB4371FBull, 256, 50, 0 },
++    { 0xAF903DC96E4D343Aull, 66, 62, 0 },
++    { 0xAF9E083F1C0F623Eull, 108, 67, 0 },
++    { 0xAF9FD054498EA43Cull, 224, 50, 0 },
++    { 0xAFA5712D1EF35AD7ull, 278, 100, 0 },
++    { 0xAFFA38B33864E61Full, 56, 50, 0 },
++    { 0xAFFD3C39BB44542Bull, 512, 50, 0 },
++    { 0xB00678E2347DE31Aull, 976, 50, 0 },
++    { 0xB00D397E7C07B8F1ull, 960, 50, 0 },
++    { 0xB09A475F10AE31EEull, 512, 50, 0 },
++    { 0xB0CEAE7B231AEA19ull, 6, 78, 0 },
++    { 0xB0F53C7E2326BC37ull, 79, 50, 0 },
++    { 0xB12E735431003EB4ull, 256, 50, 0 },
++    { 0xB1554B947A57A095ull, 281, 100, 0 },
++    { 0xB1589CC574DA3AA1ull, 256, 50, 0 },
++    { 0xB16532A248896D7Eull, 116, 75, 0 },
++    { 0xB19BEBCB20E66702ull, 76, 50, 0 },
++    { 0xB1C069F5D7A9EB82ull, 32, 50, 0 },
++    { 0xB21E350AEF803F79ull, 80, 75, 0 },
++    { 0xB25BE9B23E2DE979ull, 290, 100, 0 },
++    { 0xB28F5E15F4829162ull, 153, 50, 0 },
++    { 0xB2B585B18E8699AFull, 229, 50, 0 },
++    { 0xB2BED56C8BD8BE1Dull, 74, 50, 0 },
++    { 0xB2D30140B70BCB1Eull, 64, 50, 0 },
++    { 0xB2F181242AD0836Dull, 976, 50, 0 },
++    { 0xB3007452D4330460ull, 96, 50, 0 },
++    { 0xB33DF15F685FF9E5ull, 165, 50, 0 },
++    { 0xB3450938D68B9F7Full, 32, 50, 0 },
++    { 0xB356E988DFBA6D7Dull, 512, 50, 0 },
++    { 0xB3B8D789516B87C9ull, 262, 50, 0 },
++    { 0xB3D88FCFD256C17Full, 64, 50, 0 },
++    { 0xB3EBB99BDFD063BCull, 512, 50, 0 },
++    { 0xB405C682A36F6E5Eull, 32, 50, 0 },
++    { 0xB4161D328DCCFA89ull, 93, 50, 0 },
++    { 0xB425FBA4BAE405ABull, 224, 50, 0 },
++    { 0xB437F714C51DEF8Eull, 65, 62, 0 },
++    { 0xB47ED652201BEAB8ull, 205, 50, 0 },
++    { 0xB47F82651CF279AFull, 255, 100, 0 },
++    { 0xB4A5BE844E6DE8E7ull, 218, 100, 0 },
++    { 0xB4A6E45BB63FF1C1ull, 50, 40, 0 },
++    { 0xB4A97E0DF130813Cull, 195, 50, 0 },
++    { 0xB4C9920FC3584938ull, 155, 50, 0 },
++    { 0xB5102E3B4A54B73Cull, 59, 50, 0 },
++    { 0xB512156321D48809ull, 219, 50, 0 },
++    { 0xB517461C04B37036ull, 63, 50, 0 },
++    { 0xB51C0AA851D81D60ull, 96, 50, 0 },
++    { 0xB5659C0022149665ull, 251, 50, 0 },
++    { 0xB569BD7FD67B2629ull, 256, 50, 0 },
++    { 0xB59906314FE1D477ull, 32, 50, 0 },
++    { 0xB5A06D0C5CC041F1ull, 128, 50, 0 },
++    { 0xB5B3E96B4B5A3920ull, 88, 50, 0 },
++    { 0xB5C5B5ED195EF44Dull, 255, 100, 0 },
++    { 0xB5E7F4B715E0DD3Eull, 256, 50, 0 },
++    { 0xB5F1DC0087FE2FEEull, 55, 30, 0 },
++    { 0xB5F4AF34B775886Aull, 92, 83, 0 },
++    { 0xB63AA45330A3E911ull, 92, 67, 0 },
++    { 0xB67823C3A7D79F86ull, 72, 50, 0 },
++    { 0xB679D0EEBD72D8FDull, 65, 50, 0 },
++    { 0xB68732B4EFE0DB09ull, 89, 62, 0 },
++    { 0xB6A35E127CBAACA0ull, 512, 50, 0 },
++    { 0xB6A6688B5B36C702ull, 255, 100, 0 },
++    { 0xB6A6BAF9116C436Cull, 254, 100, 0 },
++    { 0xB6A798412BBF4B3Aull, 87, 50, 0 },
++    { 0xB6CE93E2BA17CB37ull, 32, 50, 0 },
++    { 0xB6D332C7A69FE180ull, 512, 50, 0 },
++    { 0xB715AB245A42AC3Eull, 256, 50, 0 },
++    { 0xB7292FE04BD6177Cull, 256, 50, 0 },
++    { 0xB74CC06C836F3E83ull, 76, 50, 0 },
++    { 0xB76EA84CFA1C9B2Aull, 76, 50, 0 },
++    { 0xB775C1935CD84238ull, 276, 100, 0 },
++    { 0xB787D4ED705D93D6ull, 95, 100, 0 },
++    { 0xB78CEE0EE9B6869Bull, 75, 50, 0 },
++    { 0xB7930BCB313F868Bull, 58, 50, 0 },
++    { 0xB7AE72DAA9527583ull, 512, 50, 0 },
++    { 0xB7B1291819B3B472ull, 57, 50, 0 },
++    { 0xB7B6A82C24090DC3ull, 81, 84, 0 },
++    { 0xB85BF2ED848BDDC5ull, 42, 50, 0 },
++    { 0xB87BEBFFB428AC42ull, 160, 50, 1 },
++    { 0xB887D4B3B4A07005ull, 536, 50, 0 },
++    { 0xB88D441A57C99478ull, 255, 100, 0 },
++    { 0xB8B5EDBCAEF8DA27ull, 38, 43, 0 },
++    { 0xB8D87E63F1E14CE2ull, 97, 50, 0 },
++    { 0xB8E5D08DC5F4AE61ull, 512, 50, 0 },
++    { 0xB8FC382E231D8359ull, 192, 50, 0 },
++    { 0xB9133CC9BB51CDF5ull, 32, 50, 0 },
++    { 0xB9307915974816B0ull, 123, 50, 0 },
++    { 0xB951ED5287089264ull, 40, 50, 1 },
++    { 0xB95FC1D9B34EE702ull, 96, 50, 0 },
++    { 0xB976FBD2EBEF5756ull, 256, 50, 0 },
++    { 0xB9900E3984FB698Aull, 256, 50, 0 },
++    { 0xB9B02BBC98D1F541ull, 256, 50, 0 },
++    { 0xB9B26A2F15048D88ull, 160, 50, 0 },
++    { 0xBA082347CB4F67A0ull, 256, 50, 0 },
++    { 0xBA1F95095E5FB661ull, 273, 50, 0 },
++    { 0xBA95FB72705B2272ull, 32, 50, 0 },
++    { 0xBAD4228E147EF488ull, 34, 50, 0 },
++    { 0xBAFB63DC92350DA0ull, 106, 50, 0 },
++    { 0xBB0287AC549F3DA8ull, 179, 50, 0 },
++    { 0xBB1ED2CBA87AB6D1ull, 275, 50, 0 },
++    { 0xBB3EC7E5DE6B1C06ull, 84, 67, 0 },
++    { 0xBB66B5ADCE36BA57ull, 253, 100, 0 },
++    { 0xBB671A2B8D7F2294ull, 181, 50, 0 },
++    { 0xBB949D67C1838509ull, 96, 50, 0 },
++    { 0xBB9D42067A355A97ull, 160, 50, 1 },
++    { 0xBBC8EAE84C00F7FDull, 560, 50, 1 },
++    { 0xBBE9355F71360BD2ull, 256, 50, 0 },
++    { 0xBC1217D77154E680ull, 160, 50, 1 },
++    { 0xBC1672AD9F68EFA9ull, 512, 50, 0 },
++    { 0xBC436086B8B9AA55ull, 107, 50, 0 },
++    { 0xBC582542080F1C15ull, 276, 100, 0 },
++    { 0xBC926F87849602C0ull, 102, 100, 0 },
++    { 0xBC99BDC5B68F06ACull, 58, 50, 0 },
++    { 0xBCA234950E5BFFA8ull, 76, 83, 0 },
++    { 0xBCAEF1D915FAEB0Full, 80, 50, 0 },
++    { 0xBCBD629C67F9E0F6ull, 275, 50, 0 },
++    { 0xBCE3F4628FC36005ull, 256, 50, 0 },
++    { 0xBCEA69E74BC3FDF3ull, 91, 50, 0 },
++    { 0xBD0B497586D79A0Full, 91, 75, 0 },
++    { 0xBD1AA6BFEA976E88ull, 255, 100, 0 },
++    { 0xBD59FFA67F6DD060ull, 105, 50, 0 },
++    { 0xBD99A4A94DB1B551ull, 59, 88, 0 },
++    { 0xBD9EBDBD6E142623ull, 160, 50, 1 },
++    { 0xBD9F28A537AAD0B1ull, 148, 50, 0 },
++    { 0xBDC1C8D20A54B925ull, 192, 50, 0 },
++    { 0xBDE0F0A72B322A1Eull, 192, 50, 0 },
++    { 0xBDF3FED15CB0885Eull, 104, 75, 0 },
++    { 0xBDF9834D3BD65BA3ull, 253, 50, 0 },
++    { 0xBE7A82879A8E2BE6ull, 87, 67, 0 },
++    { 0xBE8FE42C18620C39ull, 96, 50, 0 },
++    { 0xBEA4D7B9F8A4D38Eull, 51, 58, 0 },
++    { 0xBEE8D38F506EA348ull, 131, 75, 0 },
++    { 0xBF03BB417D4F57CFull, 279, 50, 0 },
++    { 0xBF249BE780358C70ull, 291, 50, 0 },
++    { 0xBF37983755A81E29ull, 256, 50, 0 },
++    { 0xBF507CA583D787E6ull, 512, 50, 0 },
++    { 0xBF5C6DD0A2E6661Cull, 220, 100, 0 },
++    { 0xBF7CC90B164883F2ull, 95, 50, 0 },
++    { 0xBF8EBBD71A4BE87Cull, 69, 50, 0 },
++    { 0xC010AF6ADC1A43E6ull, 72, 50, 0 },
++    { 0xC01B43A1B7C7AB59ull, 560, 50, 1 },
++    { 0xC066D701D046DE8Aull, 79, 50, 0 },
++    { 0xC0D19252AA0BE9BBull, 423, 100, 0 },
++    { 0xC0FF9AC125924554ull, 254, 100, 0 },
++    { 0xC104C944B92B6737ull, 73, 33, 0 },
++    { 0xC1191BDA308AA294ull, 100, 50, 0 },
++    { 0xC11D1CD1ED5F7A22ull, 102, 50, 0 },
++    { 0xC128AD8BCAD4CC5Aull, 256, 50, 0 },
++    { 0xC12C8805248BF054ull, 36, 50, 0 },
++    { 0xC13199B4EC16D10Bull, 560, 50, 1 },
++    { 0xC16F657AF118116Cull, 96, 50, 0 },
++    { 0xC1BA31BD8A67796Aull, 73, 83, 0 },
++    { 0xC1EDE3A3071F9BBDull, 54, 50, 0 },
++    { 0xC2261A7C760F8B68ull, 256, 50, 0 },
++    { 0xC235194125A40D89ull, 281, 100, 0 },
++    { 0xC29C00E223D8E108ull, 54, 50, 0 },
++    { 0xC2C5B1EBF47182DFull, 512, 50, 0 },
++    { 0xC2DF46BA2BCC5968ull, 6, 50, 0 },
++    { 0xC2ED24354491E5A6ull, 32, 50, 0 },
++    { 0xC325B14432E7578Aull, 37, 50, 0 },
++    { 0xC34774AB54F47557ull, 288, 100, 0 },
++    { 0xC3663505BDC07C69ull, 256, 50, 0 },
++    { 0xC36BDB3D589E4D2Bull, 50, 50, 0 },
++    { 0xC3C3F712C162A03Eull, 512, 50, 0 },
++    { 0xC3E335B98BB0C2C3ull, 32, 50, 0 },
++    { 0xC3EAD8F640C8AAA9ull, 96, 50, 0 },
++    { 0xC401F67886B8A7B4ull, 6, 100, 0 },
++    { 0xC410E6DE0C6DCE95ull, 77, 37, 0 },
++    { 0xC496978B03123658ull, 175, 50, 0 },
++    { 0xC4B760BDBE194A1Aull, 127, 100, 0 },
++    { 0xC4BDB76F95782AA4ull, 6, 50, 0 },
++    { 0xC4EB4926D188E45Dull, 139, 50, 0 },
++    { 0xC5017FE7908D7DC7ull, 87, 50, 0 },
++    { 0xC5116802EF5BE52Full, 253, 100, 0 },
++    { 0xC51939F077C184E1ull, 160, 50, 0 },
++    { 0xC5B5C086EC79D325ull, 96, 50, 0 },
++    { 0xC5FA344636388415ull, 81, 50, 0 },
++    { 0xC61F74564AF5566Dull, 189, 50, 0 },
++    { 0xC641775F9A115441ull, 160, 50, 1 },
++    { 0xC648675AFAB55A35ull, 57, 50, 0 },
++    { 0xC65A78E2BEB94D69ull, 512, 50, 0 },
++    { 0xC67F7F5B9F6540D4ull, 60, 50, 0 },
++    { 0xC6A7CC3E05A1A2C4ull, 76, 50, 0 },
++    { 0xC6D52FEAFF76F66Full, 119, 50, 0 },
++    { 0xC72B9657B6FC4950ull, 187, 50, 0 },
++    { 0xC7336DE68A7F2F9Eull, 512, 50, 0 },
++    { 0xC74AA9F6E7227955ull, 94, 67, 0 },
++    { 0xC761972525ABBE43ull, 87, 34, 0 },
++    { 0xC79C4E9E3087ED01ull, 512, 50, 0 },
++    { 0xC7AAEA077012162Cull, 254, 100, 0 },
++    { 0xC802B07FD344BF4Dull, 254, 100, 0 },
++    { 0xC88106CF3CAEA0FDull, 102, 67, 0 },
++    { 0xC898C66D3FA0B8A0ull, 88, 50, 0 },
++    { 0xC8A70E7828799396ull, 287, 50, 0 },
++    { 0xC8A78A99D288B6ECull, 960, 50, 0 },
++    { 0xC8ED1CCEFB624C23ull, 560, 50, 1 },
++    { 0xC8F6D82D4A6EC9F7ull, 256, 50, 0 },
++    { 0xC93C4D238F66D46Eull, 104, 50, 0 },
++    { 0xC96DCB11085DF485ull, 32, 50, 0 },
++    { 0xC986DC982041BF6Full, 70, 50, 0 },
++    { 0xC9B4FABBEE035068ull, 97, 50, 0 },
++    { 0xC9C4B9A254095916ull, 68, 50, 0 },
++    { 0xC9C7584C0584B4BDull, 194, 50, 0 },
++    { 0xC9F39A8E688AB21Dull, 717, 100, 0 },
++    { 0xCA0D5DDFF2FF58D6ull, 205, 50, 0 },
++    { 0xCA171FE4F98B9002ull, 96, 50, 0 },
++    { 0xCA591A4C5DBBA44Full, 255, 100, 0 },
++    { 0xCA813912E0741C64ull, 256, 50, 0 },
++    { 0xCA8DC2225C44D368ull, 67, 50, 0 },
++    { 0xCAB341984DB7040Full, 192, 50, 0 },
++    { 0xCABDC2E3ACFA62ECull, 255, 100, 0 },
++    { 0xCB0BBB41DAD4A5BFull, 70, 50, 0 },
++    { 0xCB26B97F039172DEull, 275, 50, 0 },
++    { 0xCB7466D4479E0180ull, 290, 50, 0 },
++    { 0xCB862E07874028DFull, 121, 67, 0 },
++    { 0xCBA98D45CA03B7FFull, 192, 50, 0 },
++    { 0xCBADAD685085D73Eull, 960, 50, 0 },
++    { 0xCBAF4CE438EEEBDAull, 317, 50, 0 },
++    { 0xCBC6879D720BAF45ull, 560, 50, 1 },
++    { 0xCC219406640A0B42ull, 36, 43, 0 },
++    { 0xCC503E55152B162Cull, 120, 50, 1 },
++    { 0xCCB3B4CBF3793DC8ull, 512, 50, 0 },
++    { 0xCD0CA6E7ABDA629Aull, 69, 50, 0 },
++    { 0xCD1F069B8FB6B251ull, 129, 50, 0 },
++    { 0xCDC1BCD8BE51F3E3ull, 160, 50, 1 },
++    { 0xCDC893B69462A065ull, 160, 50, 1 },
++    { 0xCDD11414ECF2623Full, 976, 50, 0 },
++    { 0xCDE252C83A212482ull, 64, 50, 0 },
++    { 0xCE09D7138F75C43Eull, 560, 50, 1 },
++    { 0xCE117A05F371C56Dull, 69, 50, 0 },
++    { 0xCE4B810EC7194C90ull, 976, 50, 0 },
++    { 0xCE737DAF1D99247Eull, 87, 34, 0 },
++    { 0xCE740EF85EA1EE6Cull, 256, 50, 0 },
++    { 0xCE811148B96BD54Eull, 160, 50, 1 },
++    { 0xCE889E5AF1514D7Cull, 255, 100, 0 },
++    { 0xCEAAE6FCDA7282F6ull, 117, 84, 0 },
++    { 0xCEB01F661E74580Dull, 255, 100, 0 },
++    { 0xCED27B1DC1BA939Full, 55, 50, 0 },
++    { 0xCEDC9AEF213F0004ull, 85, 34, 0 },
++    { 0xCEFC4724E5AFEB9Bull, 81, 50, 0 },
++    { 0xCF238F69B68865B5ull, 85, 75, 0 },
++    { 0xCF42C4A93B34FDDBull, 255, 100, 0 },
++    { 0xCF8627678995D523ull, 160, 50, 1 },
++    { 0xCFA37B760588C262ull, 41, 50, 0 },
++    { 0xCFB80BD1FD669583ull, 109, 50, 0 },
++    { 0xCFB8715EABD9F830ull, 83, 50, 0 },
++    { 0xCFC6800F1E663AE5ull, 431, 100, 0 },
++    { 0xD01CABA11E5A3FFDull, 96, 50, 0 },
++    { 0xD02840DD21304265ull, 293, 100, 0 },
++    { 0xD032BA1F82A50FF7ull, 160, 50, 1 },
++    { 0xD040F0F86C27CCF0ull, 256, 50, 0 },
++    { 0xD054B50B46FFBB53ull, 512, 50, 0 },
++    { 0xD07904C5E49BF6F9ull, 49, 40, 0 },
++    { 0xD0C028B3BB10BAD8ull, 960, 50, 0 },
++    { 0xD0DFAA478A0145D5ull, 100, 50, 0 },
++    { 0xD101770BF9639699ull, 160, 50, 1 },
++    { 0xD128D78EB0BD7556ull, 52, 60, 0 },
++    { 0xD12A541B78DE5693ull, 47, 50, 0 },
++    { 0xD1399FE24732E4C8ull, 160, 50, 0 },
++    { 0xD14F52F2C934D889ull, 64, 50, 0 },
++    { 0xD1583277EFF72736ull, 512, 50, 0 },
++    { 0xD18289AFBCB2F6FDull, 217, 50, 0 },
++    { 0xD184D3912819EA34ull, 108, 33, 0 },
++    { 0xD18D209374C2C6BBull, 120, 50, 1 },
++    { 0xD195750C5A641F99ull, 160, 50, 1 },
++    { 0xD1B630E32DB661FAull, 97, 50, 0 },
++    { 0xD1C0BCE493205D6Eull, 96, 50, 0 },
++    { 0xD1D965AB4359D905ull, 97, 67, 0 },
++    { 0xD1F854C70667C208ull, 157, 25, 0 },
++    { 0xD1FB6CCC7F7F71ABull, 255, 100, 0 },
++    { 0xD20D3D34649B997Cull, 126, 100, 0 },
++    { 0xD21E43025BA06414ull, 256, 50, 0 },
++    { 0xD22FC3604EDFA325ull, 512, 50, 0 },
++    { 0xD2309BC9DC215325ull, 264, 50, 0 },
++    { 0xD23356EA855882F4ull, 114, 67, 0 },
++    { 0xD2737FC49DB029BFull, 6, 62, 0 },
++    { 0xD2B036927C11966Eull, 256, 50, 0 },
++    { 0xD2CB1CCDBF767FCDull, 83, 50, 0 },
++    { 0xD2E5E01C853C2BA7ull, 120, 50, 1 },
++    { 0xD2FE5DF4FEB5F23Dull, 256, 50, 0 },
++    { 0xD30BB9F61D3B8B3Bull, 160, 50, 1 },
++    { 0xD314E69E1967CA0Dull, 110, 75, 0 },
++    { 0xD3198D2215535FC0ull, 160, 50, 1 },
++    { 0xD39ACE86876AAEA0ull, 199, 50, 0 },
++    { 0xD3A1D03507CE8FF4ull, 512, 50, 0 },
++    { 0xD3A79AE32CED08F1ull, 103, 67, 0 },
++    { 0xD434BEEC91879D87ull, 120, 50, 1 },
++    { 0xD435DF43F7396FB6ull, 288, 100, 0 },
++    { 0xD45F8DD2DE98DA62ull, 512, 50, 0 },
++    { 0xD46B27D9771B1741ull, 95, 67, 0 },
++    { 0xD480390726929F80ull, 147, 50, 0 },
++    { 0xD4E31CB593CA7E4Cull, 6, 50, 0 },
++    { 0xD4E6BB371B2A1414ull, 179, 50, 0 },
++    { 0xD4F03FEA17A6956Bull, 255, 100, 0 },
++    { 0xD52755C9E7635855ull, 95, 100, 0 },
++    { 0xD52778B893AA0197ull, 199, 50, 0 },
++    { 0xD5D0032A7CF7D66Eull, 96, 75, 0 },
++    { 0xD5FC9F402BE17ECDull, 976, 50, 0 },
++    { 0xD60A9FF57C2B8868ull, 256, 50, 0 },
++    { 0xD61EB20CF1894E13ull, 560, 50, 1 },
++    { 0xD61EEBD6CFC05018ull, 528, 50, 0 },
++    { 0xD6359ADE43A41101ull, 269, 50, 0 },
++    { 0xD64777460C66D929ull, 6, 50, 0 },
++    { 0xD6AC715301505E9Dull, 256, 50, 0 },
++    { 0xD6B36959E842F29Dull, 77, 50, 0 },
++    { 0xD6D1C1415A6A5C4Dull, 512, 50, 0 },
++    { 0xD6DBACC2BEFFE7EBull, 256, 50, 0 },
++    { 0xD6DE478ED7AF06E8ull, 98, 33, 0 },
++    { 0xD6E1FF98C4171B9Cull, 142, 50, 0 },
++    { 0xD7325BEF3287FD2Full, 192, 50, 0 },
++    { 0xD76129F7F39403B3ull, 512, 50, 0 },
++    { 0xD7E76CD173256098ull, 192, 50, 0 },
++    { 0xD7EC2897B9CBDF06ull, 256, 50, 0 },
++    { 0xD7F50E554C79F403ull, 95, 100, 0 },
++    { 0xD85749061B4C2050ull, 120, 50, 1 },
++    { 0xD8C9F9AE90CC13B3ull, 512, 50, 0 },
++    { 0xD8E090B48685AE69ull, 512, 50, 0 },
++    { 0xD8E3F8E91E55B623ull, 107, 50, 0 },
++    { 0xD8F036E4109AB90Cull, 206, 50, 0 },
++    { 0xD9157C70219ECBC3ull, 73, 50, 0 },
++    { 0xD917427C20F95276ull, 256, 50, 0 },
++    { 0xD91BA08D5584547Full, 512, 50, 0 },
++    { 0xD92FD76B72E25E21ull, 253, 100, 0 },
++    { 0xD935FE3560D89B0Full, 115, 50, 0 },
++    { 0xD956E6E054B7E614ull, 32, 50, 0 },
++    { 0xD96B198963C0B9B0ull, 99, 34, 0 },
++    { 0xD986897715AF803Cull, 93, 100, 0 },
++    { 0xD9AF358E2FB5BC69ull, 710, 100, 0 },
++    { 0xD9FD511BE6FA4233ull, 192, 50, 0 },
++    { 0xDA6756CAE2D2CA8Eull, 96, 50, 0 },
++    { 0xDA9D4C260FDADAB6ull, 976, 50, 0 },
++    { 0xDB2922E43A26455Dull, 437, 100, 0 },
++    { 0xDBF391A5AF717D9Dull, 256, 50, 0 },
++    { 0xDC098D8F4C7CA856ull, 72, 50, 0 },
++    { 0xDC67BA43902D6B79ull, 189, 50, 0 },
++    { 0xDCF0DC666F748958ull, 97, 33, 0 },
++    { 0xDCF9CBF3CDD07C8Aull, 255, 100, 0 },
++    { 0xDD14BF1311AE99E3ull, 279, 100, 0 },
++    { 0xDD44A669579920A4ull, 50, 50, 0 },
++    { 0xDD660508D16DAB43ull, 512, 50, 0 },
++    { 0xDD9B7A8886CF5188ull, 93, 50, 0 },
++    { 0xDDCD348C180A6BDEull, 32, 50, 0 },
++    { 0xDDDF053B27503758ull, 130, 50, 0 },
++    { 0xDE32E6340021EEFAull, 256, 50, 0 },
++    { 0xDE48E14A262A2120ull, 46, 50, 0 },
++    { 0xDE72D7A5454C9B66ull, 35, 50, 0 },
++    { 0xDEB8408C543FDFE0ull, 72, 50, 0 },
++    { 0xDED03350748B2019ull, 93, 50, 0 },
++    { 0xDED1E301BD53F98Dull, 91, 50, 0 },
++    { 0xDEFECEC0A865C742ull, 67, 50, 0 },
++    { 0xDF10BE418E33D00Bull, 512, 50, 0 },
++    { 0xDF10E062FE19858Bull, 285, 100, 0 },
++    { 0xDF21CF9ACD81A813ull, 560, 50, 1 },
++    { 0xDF3FA05E4FF4CC71ull, 120, 50, 1 },
++    { 0xDF7F909E54A2B7E0ull, 136, 50, 0 },
++    { 0xDFA56052CE88FE2Aull, 512, 50, 0 },
++    { 0xDFD561E9AB6DB436ull, 114, 50, 0 },
++    { 0xDFFD2357DD287239ull, 95, 75, 0 },
++    { 0xE03A23CC0C74CE1Dull, 976, 50, 0 },
++    { 0xE04FF4B33176C0DCull, 44, 40, 0 },
++    { 0xE0A8E7B6D360C2B8ull, 96, 50, 0 },
++    { 0xE0A8E9E43EB2FFD8ull, 256, 50, 0 },
++    { 0xE0E4B3A911A4D7B0ull, 68, 50, 0 },
++    { 0xE0F4A68D8CA60B8Bull, 66, 60, 0 },
++    { 0xE0F64513A8C676EDull, 96, 50, 0 },
++    { 0xE121056ADEEF2AF8ull, 65, 50, 0 },
++    { 0xE15015385A55968Dull, 34, 50, 0 },
++    { 0xE19BE164F83A96C9ull, 86, 75, 0 },
++    { 0xE1A8ED9EBF733899ull, 78, 50, 0 },
++    { 0xE1D848D71F7FA866ull, 160, 50, 0 },
++    { 0xE1DE7A9356FD72A1ull, 6, 50, 0 },
++    { 0xE1EA3D5580E9FD04ull, 256, 50, 0 },
++    { 0xE1FE5ECFA6756D5Eull, 255, 100, 0 },
++    { 0xE2380BE13E8BBBEFull, 988, 100, 0 },
++    { 0xE2490756A4C1A2EBull, 82, 50, 0 },
++    { 0xE25FAB8493B0BAA4ull, 98, 50, 0 },
++    { 0xE26F96C08F7B0B38ull, 173, 75, 0 },
++    { 0xE29D9C61AEB47083ull, 95, 100, 0 },
++    { 0xE2A6068CFA44A9D3ull, 87, 100, 0 },
++    { 0xE30AE2A5D0FB7BACull, 256, 50, 0 },
++    { 0xE3220168749C9D6Bull, 101, 50, 0 },
++    { 0xE32C2E3390D498ACull, 160, 50, 1 },
++    { 0xE339044C06C7E0F9ull, 256, 50, 0 },
++    { 0xE3BDD5FFAEC69426ull, 32, 50, 0 },
++    { 0xE3D76638D4AD4EB2ull, 277, 100, 0 },
++    { 0xE3D925835B79FAFFull, 179, 50, 0 },
++    { 0xE3E7C861B861B2A5ull, 254, 100, 0 },
++    { 0xE3F2E7C2E456638Dull, 160, 50, 1 },
++    { 0xE3F604E1A239A4E5ull, 46, 50, 0 },
++    { 0xE40740B97FFE35D9ull, 560, 50, 1 },
++    { 0xE43668C355976B96ull, 96, 50, 0 },
++    { 0xE459279DC9536E62ull, 88, 50, 0 },
++    { 0xE4EBCF07AB790871ull, 95, 50, 0 },
++    { 0xE504E84B214D1A2Cull, 50, 50, 0 },
++    { 0xE5094315A425F7A5ull, 160, 50, 1 },
++    { 0xE53ED6ABA533A4EEull, 160, 50, 1 },
++    { 0xE574F9B95F5FADEDull, 96, 50, 0 },
++    { 0xE57F7D1B86B0EED8ull, 64, 50, 0 },
++    { 0xE588C4773AAED2A0ull, 256, 50, 0 },
++    { 0xE5A531B42C245FDEull, 63, 50, 0 },
++    { 0xE5A854B361A26A63ull, 291, 100, 0 },
++    { 0xE5DFA1AE9705F8F8ull, 96, 50, 0 },
++    { 0xE5E9CDDB6BDF7056ull, 95, 100, 0 },
++    { 0xE5ED1FE1CC42FF18ull, 256, 50, 0 },
++    { 0xE614BF867271BACFull, 164, 50, 0 },
++    { 0xE6833758CAAB78E9ull, 256, 50, 0 },
++    { 0xE6A7CDA553D482E4ull, 165, 50, 0 },
++    { 0xE6B06B0791198AFFull, 91, 67, 0 },
++    { 0xE6F7BF14182C66F0ull, 560, 50, 1 },
++    { 0xE6FBCF470E7A8D7Dull, 85, 34, 0 },
++    { 0xE70A358DC1C30735ull, 976, 50, 0 },
++    { 0xE71E06D11FB22C81ull, 56, 50, 0 },
++    { 0xE74BD5E06D2A8B8Cull, 157, 75, 0 },
++    { 0xE7BCF27D61A9C707ull, 512, 50, 0 },
++    { 0xE7C7D8F65BFBC5D7ull, 160, 50, 1 },
++    { 0xE7D0C86DDA0B071Cull, 128, 50, 0 },
++    { 0xE8717032A411385Bull, 256, 50, 0 },
++    { 0xE87544B58E556DA2ull, 976, 50, 0 },
++    { 0xE878405AA92256E0ull, 64, 50, 0 },
++    { 0xE87B26D6138181FDull, 512, 50, 0 },
++    { 0xE8854C00999E18A4ull, 58, 40, 0 },
++    { 0xE89E9393DD5119A9ull, 91, 50, 0 },
++    { 0xE8B8418BB39D3803ull, 32, 50, 0 },
++    { 0xE8BDC9324A99CE56ull, 83, 83, 0 },
++    { 0xE8CFF6042A1F0B6Bull, 256, 50, 0 },
++    { 0xE8FD30D94B2DA1FEull, 256, 50, 0 },
++    { 0xE9334730809F82DBull, 32, 50, 0 },
++    { 0xE97326FE6C54BE0Aull, 88, 75, 0 },
++    { 0xE9851F89D692CC81ull, 85, 50, 0 },
++    { 0xE99B0042C6C81F6Aull, 38, 50, 0 },
++    { 0xE99D7063FD574F48ull, 93, 75, 0 },
++    { 0xE9E7BA4EF2E0AA10ull, 256, 50, 0 },
++    { 0xE9FCD54F1D170ED0ull, 38, 50, 0 },
++    { 0xEA4778290C95DE2Full, 256, 50, 0 },
++    { 0xEA9BB3DE3F266314ull, 63, 50, 0 },
++    { 0xEAEF156701A08799ull, 100, 67, 0 },
++    { 0xEAFDE205E359EEE6ull, 256, 50, 0 },
++    { 0xEB026095A3B80DDFull, 283, 50, 0 },
++    { 0xEB02CD1938F050AFull, 93, 100, 0 },
++    { 0xEB14B37475D88400ull, 960, 50, 0 },
++    { 0xEB2CAAA9A215F3D5ull, 64, 50, 0 },
++    { 0xEB358B9FA90182A6ull, 81, 38, 0 },
++    { 0xEB3B1ACA21DB8560ull, 256, 50, 0 },
++    { 0xEB5321610E6BE092ull, 32, 50, 0 },
++    { 0xEBB03CEC714D95A7ull, 256, 50, 0 },
++    { 0xEBCCDA58BDA5BE6Dull, 149, 50, 0 },
++    { 0xEC21C83BB3A7C9C3ull, 160, 50, 1 },
++    { 0xEC8C7CFBE849F4D7ull, 75, 50, 0 },
++    { 0xEC90BA0DF3840F43ull, 32, 50, 0 },
++    { 0xECBB474C48D35AA4ull, 254, 100, 0 },
++    { 0xECC965EC502A4DD0ull, 60, 50, 0 },
++    { 0xECD7DD1A5DF5F939ull, 119, 50, 0 },
++    { 0xECDC457AAB01808Full, 960, 50, 0 },
++    { 0xECDCB962D60DD6CAull, 512, 50, 0 },
++    { 0xECE117D9F224AADEull, 86, 50, 0 },
++    { 0xECF435F01788E060ull, 52, 50, 0 },
++    { 0xED08260FB8E49E69ull, 96, 50, 0 },
++    { 0xED364EF09E791469ull, 32, 50, 0 },
++    { 0xED39EBCFCBBF4160ull, 128, 50, 0 },
++    { 0xED3E102E9FBF82A6ull, 512, 50, 0 },
++    { 0xED413A47AAD857C9ull, 95, 67, 0 },
++    { 0xED4E1DD8A6D2E81Full, 90, 50, 0 },
++    { 0xED509710972F4116ull, 55, 50, 0 },
++    { 0xED6D18F14D167EF4ull, 97, 33, 0 },
++    { 0xED81696F68DC0A41ull, 79, 50, 0 },
++    { 0xEDE8485A603CEFC0ull, 137, 50, 0 },
++    { 0xEDF259846AF1F4F8ull, 6, 50, 0 },
++    { 0xEDF2BA1AEBD101BFull, 97, 50, 0 },
++    { 0xEE7CC1E642CEC591ull, 976, 50, 0 },
++    { 0xEEAB9B4AB758D35Eull, 247, 50, 0 },
++    { 0xEEB33B5C436671BAull, 34, 50, 0 },
++    { 0xEEB7141C079D5825ull, 67, 100, 0 },
++    { 0xEEC3BB32656C0132ull, 175, 50, 0 },
++    { 0xEEF43F2E2F81D3E2ull, 315, 50, 0 },
++    { 0xEF21BD5F4DAD0108ull, 95, 50, 0 },
++    { 0xEF37D7DB029E084Eull, 256, 50, 0 },
++    { 0xEF3A120085B31FD1ull, 423, 100, 0 },
++    { 0xEF3B240FDC68F788ull, 93, 84, 0 },
++    { 0xEF3D7E9083EA6391ull, 49, 50, 0 },
++    { 0xEF58EFB6CA33A591ull, 256, 50, 0 },
++    { 0xEF83997C10BD0F7Bull, 280, 100, 0 },
++    { 0xEF99DF90AE711351ull, 39, 25, 0 },
++    { 0xEFABBAFC24BBE84Aull, 255, 100, 0 },
++    { 0xEFC56C3F8819A9D1ull, 55, 50, 0 },
++    { 0xF006593446E795C4ull, 41, 50, 0 },
++    { 0xF036547308A570D5ull, 253, 100, 0 },
++    { 0xF0421CF56016740Bull, 128, 50, 0 },
++    { 0xF08F717207C429F8ull, 74, 50, 0 },
++    { 0xF10E65C00A4C41CBull, 427, 100, 0 },
++    { 0xF12848B1E43AB36Full, 271, 50, 0 },
++    { 0xF138A31BF8A99C42ull, 254, 100, 0 },
++    { 0xF145A5BD18610EA8ull, 92, 100, 0 },
++    { 0xF15B2EABA8719542ull, 192, 50, 0 },
++    { 0xF15CD0BA6CAC58BCull, 153, 50, 0 },
++    { 0xF1AD1F27875261EAull, 109, 67, 0 },
++    { 0xF1C5C851F18C539Eull, 160, 50, 1 },
++    { 0xF24B018746C80BB0ull, 254, 100, 0 },
++    { 0xF26F5E8BFE03360Cull, 256, 50, 0 },
++    { 0xF276F9A93BFE7922ull, 50, 50, 0 },
++    { 0xF28275DC44444D8Cull, 560, 50, 1 },
++    { 0xF2CD7A1E3CE24DC3ull, 560, 50, 1 },
++    { 0xF2E7C729BBD5E6D6ull, 90, 75, 0 },
++    { 0xF2FA1B04ECF5930Full, 160, 50, 1 },
++    { 0xF315DF56D3D1F6B4ull, 78, 50, 0 },
++    { 0xF32378E00CC854B2ull, 87, 50, 0 },
++    { 0xF38ACAEF276086FAull, 282, 100, 0 },
++    { 0xF39D64B365AE8261ull, 96, 50, 0 },
++    { 0xF3A10F840CB96BBEull, 160, 50, 1 },
++    { 0xF44EA4E1F31FA631ull, 99, 50, 0 },
++    { 0xF4622C0C4B42B173ull, 44, 50, 0 },
++    { 0xF4A037719A9B4C6Dull, 256, 50, 0 },
++    { 0xF4B93539ABD1AF9Eull, 6, 50, 0 },
++    { 0xF4FB353E4563E8B7ull, 96, 50, 0 },
++    { 0xF4FBA5E3FE0EE8ACull, 33, 57, 0 },
++    { 0xF4FE2C85406563CDull, 110, 50, 0 },
++    { 0xF544C4A7AD976203ull, 960, 50, 0 },
++    { 0xF550031470D77914ull, 117, 50, 0 },
++    { 0xF55AECC93583B018ull, 96, 50, 0 },
++    { 0xF57C5FA2E6A9C6CBull, 175, 50, 0 },
++    { 0xF59CD52B0A91E1EDull, 152, 50, 0 },
++    { 0xF5A0D194233C68C0ull, 85, 50, 0 },
++    { 0xF5D7ACC6108EC612ull, 80, 50, 0 },
++    { 0xF68D22ED76D8084Aull, 128, 50, 0 },
++    { 0xF6AA3047466D7035ull, 251, 50, 0 },
++    { 0xF7065F8E9CBA144Aull, 32, 50, 0 },
++    { 0xF7227A194AC333FFull, 34, 50, 0 },
++    { 0xF723F027A016AB77ull, 40, 50, 1 },
++    { 0xF7276279C91CC49Aull, 560, 50, 1 },
++    { 0xF7331224BC9ECA57ull, 160, 50, 1 },
++    { 0xF77BA5037B279670ull, 283, 50, 0 },
++    { 0xF7BC1878536D7C09ull, 148, 50, 0 },
++    { 0xF7C9C33F7DF77DD1ull, 512, 50, 0 },
++    { 0xF7D1060C93385311ull, 512, 50, 0 },
++    { 0xF83369F2FEC6759Full, 74, 62, 0 },
++    { 0xF86B5ED947A5FFB7ull, 255, 100, 0 },
++    { 0xF88E761C3A6135F1ull, 104, 50, 0 },
++    { 0xF89F7E69CB6F6F76ull, 6, 55, 0 },
++    { 0xF8B9EAB822EBD4EBull, 78, 83, 0 },
++    { 0xF8DA8EF861DAC387ull, 93, 84, 0 },
++    { 0xF8EC62478457CDD2ull, 6, 100, 0 },
++    { 0xF929F4A291384162ull, 960, 50, 0 },
++    { 0xF93BFF27A383146Full, 95, 84, 0 },
++    { 0xF93F912C8CC5BAE8ull, 256, 50, 0 },
++    { 0xF94FB867E3713B94ull, 153, 50, 0 },
++    { 0xF96BAF519E31B788ull, 65, 50, 0 },
++    { 0xF99727A2696EB990ull, 75, 50, 0 },
++    { 0xF9B76B0E59AFB220ull, 160, 50, 1 },
++    { 0xF9D4C9B7532AFE53ull, 62, 50, 0 },
++    { 0xF9F66CC4433ECB79ull, 275, 50, 0 },
++    { 0xF9F97357E1BB2BC5ull, 832, 50, 0 },
++    { 0xFA00FE0D44471106ull, 254, 100, 0 },
++    { 0xFA329D71228EF184ull, 560, 50, 1 },
++    { 0xFA71911944DEA2FEull, 65, 50, 0 },
++    { 0xFAAD2A745636135Aull, 256, 50, 0 },
++    { 0xFAB59705ACADF82Full, 254, 100, 0 },
++    { 0xFAB8A5492D4FC5A9ull, 215, 100, 0 },
++    { 0xFB0C30B3D209D807ull, 256, 50, 0 },
++    { 0xFB1E74F5B5526FA5ull, 50, 50, 0 },
++    { 0xFB1FB07B303BC4CCull, 56, 50, 0 },
++    { 0xFB3D1E7E1FE2C5BDull, 49, 50, 0 },
++    { 0xFB62D401A3AA2317ull, 115, 50, 0 },
++    { 0xFB906638998C2D23ull, 256, 50, 0 },
++    { 0xFBC8DC6FF322251Eull, 91, 83, 0 },
++    { 0xFC5D7AD3D549B776ull, 95, 67, 0 },
++    { 0xFD29FB17CCBFE69Dull, 256, 50, 0 },
++    { 0xFD41042DF77DF871ull, 287, 100, 0 },
++    { 0xFD95C6E6043BB114ull, 199, 50, 0 },
++    { 0xFDF96E2C22B46F74ull, 62, 62, 0 },
++    { 0xFE1736FE1F7C7EE7ull, 45, 50, 0 },
++    { 0xFE5EBE40966A76DAull, 95, 100, 0 },
++    { 0xFE6940B91736CD4Cull, 43, 50, 0 },
++    { 0xFE7128326B187F6Eull, 120, 50, 1 },
++    { 0xFE9199B6F4F71987ull, 254, 100, 0 },
++    { 0xFECEBAE2903B673Dull, 52, 50, 0 },
++    { 0xFED2A148233D7FC2ull, 256, 50, 0 },
++    { 0xFEE2EDDDFC698B51ull, 256, 50, 0 },
++    { 0xFF28A306B9CD4C70ull, 75, 50, 0 },
++    { 0xFF86A26A3450D4EBull, 6, 50, 0 },
++    { 0xFFB3C7BB6FCA121Eull, 512, 50, 0 },
++    { 0xFFD6E178C4F22179ull, 70, 50, 0 },
++};
+--- a/recomp/platform/native/sound2.cpp	2026-12-24 13:05:10.232529766 -0300
++++ b/recomp/platform/native/sound2.cpp	2026-12-24 13:05:25.584523313 -0300
+@@ -77,7 +77,8 @@
+     ymfm::ym3438 *chip = nullptr;
+     uint32_t accum = 0;
+     int32_t prev[2] = {0, 0}, out[2] = {0, 0};
+-    std::vector<Ev> q;            /* chip writes not applied yet (carried ones first) */
++    std::vector<Ev> q;            /* chip writes not applied yet (carried ones first): the mixing thread's */
++    std::vector<Ev> in;           /* this frame's writes, the game thread's; handed to q by snd_job_take/mix */
+     std::vector<int16_t> buf;     /* the frame's stereo samples */
+ 
+     void reset()
+@@ -87,6 +88,7 @@
+         accum = 0;
+         prev[0] = prev[1] = out[0] = out[1] = 0;
+         q.clear();
++        in.clear();
+         buf.clear();
+     }
+ 
+@@ -313,7 +315,7 @@
+         if (S.m2_on && k != 1) { C.music_muted++; out = (uint8_t)(v & 0x0F); }   /* the music's: a key-off here */
+         if (S.m2_on && k != 1 && (out & 0xF0)) g_enh.audio.audible_outside_effect++;   /* never: the gate's check */
+     }
+-    if (S.own) s_fm1.q.push_back({ stamp, (uint8_t)port, out });
++    if (S.own) s_fm1.in.push_back({ stamp, (uint8_t)port, out });
+     else audio_event_push(stamp, (uint8_t)port, v);
+ }
+ 
+@@ -447,7 +449,7 @@
+     }
+     int k = -1, ch = ym_view(S.v2, C.m2, port, v, m.z.iy, &k);
+     if (ch >= 0) g_enh.audio.music_keyons_by_channel[ch]++;
+-    s_fm2.q.push_back({ m.zstamp, (uint8_t)port, v });
++    s_fm2.in.push_back({ m.zstamp, (uint8_t)port, v });
+ }
+ 
+ static uint8_t m2_read(uint16_t a)
+@@ -688,7 +690,7 @@
+     }
+ }
+ 
+-static int want_own(void) { return S.m2_on || !g_opt.fm_ladder || g_opt.fm_filter || s_force_own; }
++static int want_own(void) { return 1; }   /* Xbox 360: always this synthesis (the engine mixer path only mixes silence) */
+ 
+ static void synth_start(FmSynth &f, const YmView &v)
+ {
+@@ -719,11 +721,13 @@
+ 
+ /* options changed between frames (a hotkey): machine 2 starts as a copy of machine 1, the
+    synthesis moves with every register as the chips have them */
++void (*g_snd_barrier)(void);   /* set by the host: wait until the mixing thread is idle */
+ extern "C" void snd_frame_begin(void)
+ {
+     for (const AudioEvent &e : s_held) audio_event_push(e.cycle_stamp, e.port, e.value);
+     s_held.clear();
+     int m2 = g_opt.music_voices != 0;
++    if ((m2 != S.m2_on || want_own() != S.own) && g_snd_barrier) g_snd_barrier();
+     if (m2 != S.m2_on) {
+         S.m2_on = m2;
+         if (m2) { m2_clone(); synth_start(s_fm2, S.v2); }
+@@ -764,10 +768,11 @@
+ }
+ 
+ /* the frame's samples of both chips: fm1 = machine 1's (the effects), fm2 = machine 2's (the music) */
++static int s_mix_m2;   /* machine 2 runs, as of the frame being mixed */
+ static size_t render_own(void)
+ {
+     s_fm1.drain(FRAME_END);
+-    if (S.m2_on) s_fm2.drain(FRAME_END);
++    if (s_mix_m2) s_fm2.drain(FRAME_END);
+     return s_fm1.buf.size() / 2;
+ }
+ 
+@@ -791,13 +796,23 @@
+ }
+ 
+ /* own path: fm = the mix (machine 1's effects + machine 2's music, one chip's ladder offset taken off) */
++static volatile int s_gain_music = 256, s_gain_sfx = 256;   /* 8.8, with the music on its own chips */
++extern "C" void snd_set_gains(int music, int sfx) { s_gain_music = music; s_gain_sfx = sfx; }
+ static size_t mix_own(int16_t *fm, size_t cap, int stems)
+ {
+     size_t n = render_own();
+     if (n > cap) n = cap;
+-    if (S.m2_on) {
++    if (s_mix_m2) {
+         dc_update();
+         size_t n2 = s_fm2.buf.size() / 2;
++        const int gm = s_gain_music, gs = s_gain_sfx;
++        if (gm != 256 || gs != 256) {
++            for (size_t i = 0; i < n; i++)
++                for (int c = 0; c < 2; c++) {
++                    int32_t a = s_fm1.buf[2 * i + c], b = i < n2 ? s_fm2.buf[2 * i + c] : s_dc[c];
++                    fm[2 * i + c] = clamp16(s_dc[c] + (((a - s_dc[c]) * gs + (b - s_dc[c]) * gm) >> 8));
++                }
++        } else
+         for (size_t i = 0; i < n; i++)
+             for (int c = 0; c < 2; c++) {
+                 int32_t a = s_fm1.buf[2 * i + c], b = i < n2 ? s_fm2.buf[2 * i + c] : s_dc[c];
+@@ -818,7 +833,35 @@
+ 
+ extern "C" int snd_own_path(void) { return S.own; }
+ 
+-extern "C" size_t snd_mix(int16_t *fm, size_t cap) { return mix_own(fm, cap, s_wav[0] != nullptr); }
++extern "C" size_t snd_mix(int16_t *fm, size_t cap)
++{
++    s_fm1.q.insert(s_fm1.q.end(), s_fm1.in.begin(), s_fm1.in.end()); s_fm1.in.clear();
++    s_fm2.q.insert(s_fm2.q.end(), s_fm2.in.begin(), s_fm2.in.end()); s_fm2.in.clear();
++    s_mix_m2 = S.m2_on;
++    return mix_own(fm, cap, s_wav[0] != nullptr);
++}
++
++/* The threaded host: the game thread hands each frame's chip writes over (snd_job_take, a swap: no
++   copy) and a mixing thread synthesizes them (snd_job_mix) while the next frame runs. The mixing
++   thread owns the chips, `q` (the carried writes) and the buffers; the game thread, `in`. */
++struct SndJob { std::vector<Ev> e1, e2; int m2_on; };
++extern "C" void *snd_job_new(void) { return new SndJob(); }
++extern "C" void snd_job_take(void *p)
++{
++    SndJob *j = (SndJob *)p;
++    j->e1.clear(); j->e2.clear();
++    std::swap(j->e1, s_fm1.in);
++    std::swap(j->e2, s_fm2.in);
++    j->m2_on = S.m2_on;
++}
++extern "C" size_t snd_job_mix(void *p, int16_t *fm, size_t cap)
++{
++    SndJob *j = (SndJob *)p;
++    s_fm1.q.insert(s_fm1.q.end(), j->e1.begin(), j->e1.end());
++    s_fm2.q.insert(s_fm2.q.end(), j->e2.begin(), j->e2.end());
++    s_mix_m2 = j->m2_on;
++    return mix_own(fm, cap, 0);
++}
+ 
+ extern "C" void snd_headless_frame(void)
+ {
+--- a/recomp/platform/native/sound2.h	2026-12-24 13:05:10.724529620 -0300
++++ b/recomp/platform/native/sound2.h	2026-12-24 13:05:26.104523269 -0300
+@@ -61,7 +61,11 @@
+ 
+ /* ---- called by the host (host_sdl.cpp) and the runner ---- */
+ int     snd_own_path(void);                                      /* the sound is synthesized here */
+-size_t  snd_mix(int16_t *fm, size_t cap);                        /* own path: the frame's FM (stereo) into fm */
++size_t  snd_mix(int16_t *fm, size_t cap);
++void   *snd_job_new(void);                                       /* the threaded host (sound2.cpp) */
++void    snd_job_take(void *job);
++size_t  snd_job_mix(void *job, int16_t *fm, size_t cap);
++extern void (*g_snd_barrier)(void);                        /* own path: the frame's FM (stereo) into fm */
+ void    snd_headless_frame(void);                                /* headless: rendered when asked, else dropped */
+ int     snd_counters_json(char *buf, int cap);                   /* the counters line's "audio" object */
+ void    snd_fx_in_flight(uint64_t *n, uint64_t *age);            /* effects sent, not started yet; the oldest's age (frames) */
+--- a/recomp/platform/native/widescreen.cpp	2026-12-24 13:05:10.736529601 -0300
++++ b/recomp/platform/native/widescreen.cpp	2026-12-24 13:05:26.112523267 -0300
+@@ -557,17 +557,18 @@
+    whether a high-priority plane pixel is there (shadow/highlight: none = shadowed) */
+ struct StreetPx { int idx, hi_present, fold; PlanePx b_engine; };
+ 
+-static StreetPx street_px(const GVDP *v, int hs_a, int hs_b, int x, int y, int skew = 0)
++static StreetPx street_px(const GVDP *v, int hs_a, int hs_b, int x, int y, int skew = 0, bool fold_only = false)
+ {
+     StreetPx r;
+     uint32_t base_a = (uint32_t)(v->reg[2] & 0x38) << 10, base_b = (uint32_t)(v->reg[4] & 0x07) << 13;
+     int vs_a = v->vsram[0] & 0x7FF, vs_b = v->vsram[1] & 0x7FF;
++    int px, py;
++    uint16_t bw = street_bword(v, base_b, hs_b, vs_b, x, y, &r.fold, &px, &py, skew);
++    if (fold_only && !r.fold) { r.idx = r.hi_present = 0; r.b_engine.idx = r.b_engine.op = r.b_engine.hi = 0; return r; }   /* the caller reads nothing else */
+     int ax = (x - hs_a) & 1023, ay = (y + vs_a) & 255;
+     uint16_t aw = (uint16_t)(v->vram[(uint16_t)(base_a + (uint32_t)((ay >> 3) * 128 + (ax >> 3)) * 2u)] << 8 |
+                              v->vram[(uint16_t)(base_a + (uint32_t)((ay >> 3) * 128 + (ax >> 3)) * 2u + 1u)]);
+     PlanePx a = pattern_px(v, aw, ax & 7, ay & 7);
+-    int px, py;
+-    uint16_t bw = street_bword(v, base_b, hs_b, vs_b, x, y, &r.fold, &px, &py, skew);
+     PlanePx b = pattern_px(v, bw, px & 7, py & 7);
+     int ex = (x - hs_b) & 1023, ey = (y + vs_b) & 255;   /* the plane's own pixel (what the VDP draws there) */
+     uint16_t ew = (uint16_t)(v->vram[(uint16_t)(base_b + (uint32_t)((ey >> 3) * 128 + (ex >> 3)) * 2u)] << 8 |
+@@ -586,23 +587,41 @@
+    pixels where no sprite drew. Also records, on the machine's own frames, which margin pixels a
+    sprite drew (the check leaves them). */
+ static uint8_t s_st_sprite[224][GVDP_MAX_WIDTH];
++static WsRasterJob *s_raster_job;    /* the line's job for the second renderer thread, while one is set */
+ static uint64_t s_st_painted;
+ 
+ extern "C" void ws_street_line(const GVDP *v, const GVDPSpriteLayer *layer)
+ {
+     int line = layer->line;
+     if (!g_opt.widescreen || !g_ws_view.margin || !s_st.valid || line < 0 || line >= 224) return;
+-    int c0 = layer->offset - g_ws_view.shift, c1 = c0 + 320;
+-    if (v == vdp())
+-        for (int ox = 0; ox < layer->total && ox < GVDP_MAX_WIDTH; ox++) s_st_sprite[line][ox] = layer->opaque[ox];
++    if (s_raster_job) {      /* the second renderer thread draws it */
++        s_raster_job->shift = g_ws_view.shift;
++        s_raster_job->street = s_st.on;
++        return;
++    }
++    if (v == vdp()) {
++        int n = layer->total < GVDP_MAX_WIDTH ? layer->total : GVDP_MAX_WIDTH;
++        memcpy(s_st_sprite[line], layer->opaque, (size_t)n);
++    }
+     if (!s_st.on) return;
++    WsRasterJob own;
++    own.shift = g_ws_view.shift;
++    ws_street_run(v, layer, &own);
++}
++
++extern "C" void ws_street_run(const GVDP *v, const GVDPSpriteLayer *layer, const WsRasterJob *j)
++{
++    const int line = layer->line, c0 = layer->offset - j->shift, c1 = c0 + 320;
+     uint32_t hb = (uint32_t)(v->reg[13] & 0x3F) << 10;
+     int hs_a = (v->vram[(uint16_t)(hb + line * 4)] << 8 | v->vram[(uint16_t)(hb + line * 4 + 1)]) & 0x3FF;
+     int hs_b = (v->vram[(uint16_t)(hb + line * 4 + 2)] << 8 | v->vram[(uint16_t)(hb + line * 4 + 3)]) & 0x3FF;
++    const int Lb = street_x(hs_b, 0), slo = s_st.lo[line], shi = s_st.hi[line];   /* street_bword's fold test, hoisted */
+     for (int ox = 0; ox < layer->total; ox++) {
+         if (ox == c0) { ox = c1 - 1; continue; }   /* the 4:3 view's columns: never drawn */
+         if (layer->opaque[ox]) continue;
+         int x = ox - layer->offset;
++        int X = Lb + x;
++        if (X >= slo && X < shi) continue;   /* no fold here */
+         StreetPx s = street_px(v, hs_a, hs_b, x, line, s_plant_street > 1 ? s_plant_street : 0);   /* the control: off its period */
+         if (!s.fold) continue;
+         /* a sprite pixel in front of every plane wherever a high-priority plane pixel is there (the
+@@ -681,6 +700,8 @@
+ 
+ #define RASTER_SEAM_PROBE  32   /* px each side of a whole row's wrap compared with its period (raster_model) */
+ 
++extern "C" volatile uint64_t g_b360_prof[24];
++static inline uint64_t wsr_tb(void) { uint64_t t; __asm__ volatile("mftb %0" : "=r"(t)); return t; }
+ static const uint16_t k_raster_sections[] = { 0x2200, 0x3300, 0x3400, 0x4300, 0x4400 };
+ static const bool s_plant_raster = getenv("BR_WS_PLANT_RASTER") && *getenv("BR_WS_PLANT_RASTER") == '1';
+ /* control BR_WS_PLANT_SEAM=1: a whole row's wrap seam not continued (the view v1.6 drew; check_raster fails) */
+@@ -690,6 +711,9 @@
+ 
+ /* the machine's section continues its rows (the machine's state, not the drawing's: content_bars
+    decides the gameplay mode's windows through pixel_drawn, R20) */
++#ifdef BR_XBOX360
++extern "C" void nm_render_drain(void);   /* machine.cpp */
++#endif
+ static int raster_scene(void)
+ {
+     if (s_plant_raster) return 0;
+@@ -734,37 +758,155 @@
+ }
+ 
+ /* a tile with an opaque pixel (cached per pass: one drawn frame, one content_bars, one check) */
+-static uint32_t s_rt_pass = 1, s_rt_stamp[0x800];
++static uint32_t s_rt_pass = 1;
+ static const GVDP *s_rt_v;
+-static uint8_t s_rt_art[0x800];
+ 
++/* which 256-byte blocks of VRAM changed, pass by pass (the last 16 passes): the art of these scenes stands still,
++   so a row's fit found in one frame serves the next ones without its content read again */
++extern "C" { volatile uint32_t g_b360_rmiss[3]; }   /* fits asked again: art changed, span moved, others (profile.txt) */
++struct VBlocks { uint64_t b[4]; };
++static VBlocks s_vchg[16];
++struct VTiles { uint64_t t[32]; };   /* the same by 32-byte tile: a block also holds tiles the sprites animate */
++static VTiles s_tchg[16];
++static uint32_t s_vgen = 16, s_vgen_pass;
++static uint8_t s_tile_art[0x800];     /* the tile has an opaque pixel: kept, refound when it changes */
++static void raster_track(const GVDP *v)
++{
++    static uint64_t was[0x10000 / 8];
++    if (s_vgen_pass == s_rt_pass) return;
++    const uint64_t t0 = wsr_tb();
++    s_vgen_pass = s_rt_pass;
++    VBlocks &m = s_vchg[++s_vgen & 15];
++    VTiles &tm = s_tchg[s_vgen & 15];
++    memset(&m, 0, sizeof m);
++    memset(&tm, 0, sizeof tm);
++    const uint8_t *now = v->vram;
++    for (size_t b = 0; b < 256; b++, now += 256) {
++        uint64_t *old = &was[b * 32], n[32], d = 0;
++        memcpy(n, now, 256);
++        for (int k = 0; k < 32; k += 4) d |= (n[k] ^ old[k]) | (n[k + 1] ^ old[k + 1]) | (n[k + 2] ^ old[k + 2]) | (n[k + 3] ^ old[k + 3]);
++        if (!d) continue;
++        m.b[b >> 6] |= 1ull << (b & 63);
++        for (size_t t = 0; t < 8; t++) {
++            const uint64_t *a = &n[t * 4], *c = &old[t * 4];
++            if (!((a[0] ^ c[0]) | (a[1] ^ c[1]) | (a[2] ^ c[2]) | (a[3] ^ c[3]))) continue;
++            const size_t tile = b * 8 + t;
++            tm.t[tile >> 6] |= 1ull << (tile & 63);
++            s_tile_art[tile] = (a[0] | a[1] | a[2] | a[3]) != 0;
++        }
++        memcpy(old, n, 256);
++    }
++    g_b360_prof[22] += wsr_tb() - t0;
++}
+ struct RasterModel;
+ static void raster_models_trim(void);   /* below: the fits kept, emptied only between passes */
+ static void raster_pass(const GVDP *v)
+ {
+-    if (++s_rt_pass == 0) { memset(s_rt_stamp, 0, sizeof s_rt_stamp); s_rt_pass = 1; }
++    if (++s_rt_pass == 0) s_rt_pass = 1;
+     s_rt_v = v;
+     raster_models_trim();
+ }
+ 
+ static int raster_art(const RasterGeom &g, int cx, int Y)
+ {
+-    unsigned t = raster_word(g, cx, Y) & 0x7FF;
+     if (g.v != s_rt_v) raster_pass(g.v);
+-    if (s_rt_stamp[t] != s_rt_pass) {
+-        int any = 0;
+-        for (int i = 0; i < 32 && !any; i++) any = g.v->vram[(uint16_t)(t * 32 + i)] != 0;
+-        s_rt_art[t] = (uint8_t)any;
+-        s_rt_stamp[t] = s_rt_pass;
++    raster_track(g.v);
++    return s_tile_art[raster_word(g, cx, Y) & 0x7FF];
++}
++
++/* what was found of a plane's row, kept while the art it is made of stands: its span's ends and its fit */
++struct RasterModel;
++struct RowMemo {
++    uint32_t gen, base; int Y, wc;
++    uint32_t ver;                     /* one more each time its art changed */
++    VBlocks dep;
++    int lo, hi, l, r;                 /* the extent in cells (lo in the plane) -> its ends in pixels; hi < lo: not found yet */
++    uint32_t epoch; int L, R; const RasterModel *m;
++};
++static RowMemo &row_memo(const RasterGeom &g, int Y)
++{
++    static RowMemo memo[4096];
++    static VTiles tiles[4096];
++    raster_track(g.v);
++    const unsigned at = (g.base >> 13 & 7) << 9 | ((uint32_t)Y & 511u);   /* a row's own place: no two rows share it */
++    RowMemo &e = memo[at];
++    if (e.gen && e.base == g.base && e.Y == Y && e.wc == g.wc && s_vgen - e.gen < 16) {
++        if (e.gen == s_vgen) return e;
++        uint64_t hit = 0;
++        for (uint32_t k = e.gen + 1; k != s_vgen + 1; k++)
++            for (int w = 0; w < 4; w++) hit |= e.dep.b[w] & s_vchg[k & 15].b[w];
++        if (hit) {
++            hit = 0;
++            for (uint32_t k = e.gen + 1; k != s_vgen + 1; k++)
++                for (int w = 0; w < 32; w++) hit |= tiles[at].t[w] & s_tchg[k & 15].t[w];
++        }
++        if (!hit) { e.gen = s_vgen; return e; }
++        g_b360_rmiss[0]++;
++    } else g_b360_rmiss[2]++;
++    e.gen = s_vgen; e.base = g.base; e.Y = Y; e.wc = g.wc; e.ver++;
++    e.lo = 0; e.hi = -1; e.m = nullptr;
++    e.dep = VBlocks{};
++    memset(&tiles[at], 0, sizeof tiles[at]);
++    auto dep = [&](uint32_t a) {
++        a &= 0xFFFFu;
++        e.dep.b[a >> 14] |= 1ull << ((a >> 8) & 63);
++        tiles[at].t[a >> 11] |= 1ull << (a >> 5 & 63);
++    };
++    for (int cx = 0; cx < g.wc; cx++) {
++        const uint16_t w = raster_word(g, cx, Y);
++        dep(g.base + (uint32_t)(((Y & (g.h - 1)) >> 3) * g.wc + cx) * 2u);
++        dep((w & 0x7FFu) * 32u);
+     }
+-    return s_rt_art[t];
++    return e;
+ }
+ 
+ /* the art's span of row Y around plane x X0 (0..w-1): 0 none, 1 [*L, *R) unwrapped around X0,
+    2 art all round the plane (nothing to continue) */
++/* the art's cell extent of a row band (8 lines share their cells): kept for the pass, returns 0 none, 2 all round,
++   1 with *lo/*hi the cells */
++static int raster_cells(const RasterGeom &g, int Y, int c0, int *lo_, int *hi_);
+ static int raster_span(const RasterGeom &g, int Y, int X0, int *L, int *R)
+ {
+-    int c0 = X0 >> 3;
++    int c0 = X0 >> 3, lo, hi;
++    int st = raster_cells(g, Y, c0, &lo, &hi);
++    if (st != 1) return st;
++    RowMemo &e = row_memo(g, Y);
++    const int turn = lo & ~(g.wc - 1);   /* the extent as it lies in the plane, however often unwrapped */
++    if (e.lo != lo - turn || e.hi != hi - turn) {
++        int l0 = (lo - turn) * 8, r0 = (hi - turn + 1) * 8;
++        while (l0 < r0 && !raster_px(g, l0, Y)) l0++;
++        while (r0 > l0 && !raster_px(g, r0 - 1, Y)) r0--;
++        e.lo = lo - turn; e.hi = hi - turn; e.l = l0; e.r = r0;
++    }
++    const int l = e.l + turn * 8, r = e.r + turn * 8;
++    if (r <= l) return 0;
++    *L = l;
++    *R = r;
++    return 1;
++}
++static int raster_cells_(const RasterGeom &g, int Y, int c0, int *lo_, int *hi_);
++static int raster_cells(const RasterGeom &g, int Y, int c0, int *lo_, int *hi_)
++{
++    /* the answer from each cell of a band (8 rows share their cells), kept while the band's art stands */
++    struct Band { uint32_t ver, base; int wc, h; int8_t st[128]; int16_t lo[128], hi[128]; };
++    static Band memo[1024];
++    const int band = (Y & (g.h - 1)) >> 3;
++    const uint32_t ver = row_memo(g, band << 3).ver;
++    Band &e = memo[(g.base >> 13 & 7) << 7 | band];
++    if (e.ver != ver || e.base != g.base || e.wc != g.wc || e.h != g.h) {
++        e.ver = ver; e.base = g.base; e.wc = g.wc; e.h = g.h;
++        memset(e.st, -1, sizeof e.st);
++    }
++    if (e.st[c0] < 0) {
++        int lo = 0, hi = 0;
++        e.st[c0] = (int8_t)raster_cells_(g, Y, c0, &lo, &hi);
++        e.lo[c0] = (int16_t)lo; e.hi[c0] = (int16_t)hi;
++    }
++    *lo_ = e.lo[c0]; *hi_ = e.hi[c0];
++    return e.st[c0];
++}
++static int raster_cells_(const RasterGeom &g, int Y, int c0, int *lo_, int *hi_)
++{
+     if (!raster_art(g, c0, Y)) {
+         int d;
+         for (d = 1; d <= RASTER_GAP_CELLS; d++)
+@@ -783,12 +925,8 @@
+     }
+     if (lo == INT_MIN || hi == INT_MIN) return 0;
+     if (hi - lo + 1 >= g.wc) return 2;
+-    int l = lo * 8, r = (hi + 1) * 8;
+-    while (l < r && !raster_px(g, l, Y)) l++;
+-    while (r > l && !raster_px(g, r - 1, Y)) r--;
+-    if (r <= l) return 0;
+-    *L = l;
+-    *R = r;
++    *lo_ = lo;
++    *hi_ = hi;
+     return 1;
+ }
+ 
+@@ -806,8 +944,10 @@
+ }
+ 
+ /* the row's period from its span's pixels s[0..n) (CRAM indices, 0 transparent); 0: too short */
+-static double raster_fit(const uint8_t *s, int n)
++static double raster_fit_p(int p0, int i) { return p0 - 1 + i * 0.02; }
++static double raster_fit(const uint8_t *s, int n, int *fp0, int *fi)
+ {
++    *fp0 = *fi = 0;
+     int nf = n - 3, smax = nf - RASTER_MIN_OVERLAP;
+     if (smax < RASTER_P_MIN + 2) return 0;
+     std::vector<uint32_t> key((size_t)nf);
+@@ -819,7 +959,20 @@
+     std::vector<double> D((size_t)smax + 2);
+     for (int sh = 1; sh <= smax; sh++) {
+         long cnt = 0;
+-        for (int x = 0; x + sh < nf; x++) {
++        int x = 0;
++        /* two windows at a time: a colour is 6 bits, so + 0x3F carries into bit 6 of each unequal byte */
++        for (; x + sh + 1 < nf;) {
++            uint64_t acc = 0;
++            for (int k = 0; k < 127 && x + sh + 1 < nf; k++, x += 2) {
++                uint64_t a, b;
++                memcpy(&a, &key[(size_t)x], 8);
++                memcpy(&b, &key[(size_t)(x + sh)], 8);
++                acc += (((a ^ b) + 0x3F3F3F3F3F3F3F3Full) >> 6) & 0x0101010101010101ull;
++            }
++            acc = (acc & 0x00FF00FF00FF00FFull) + ((acc >> 8) & 0x00FF00FF00FF00FFull);
++            cnt += (long)((acc * 0x0001000100010001ull) >> 48);
++        }
++        for (; x + sh < nf; x++) {
+             uint32_t d = key[(size_t)x] ^ key[(size_t)(x + sh)];
+             cnt += ((d & 0xFFu) != 0) + ((d & 0xFF00u) != 0) + ((d & 0xFF0000u) != 0) + ((d >> 24) != 0);
+         }
+@@ -853,10 +1006,10 @@
+     while (p0 < smax && sc[(size_t)p0] > best + tol) p0++;
+     double bp = 0, bs = 1e30;
+     for (int i = 0; i <= 100; i++) {
+-        double P = p0 - 1 + i * 0.02;
++        double P = raster_fit_p(p0, i);
+         if (P < RASTER_P_MIN) continue;
+         double v = score(P);
+-        if (v < bs) { bs = v; bp = P; }
++        if (v < bs) { bs = v; bp = P; *fp0 = p0; *fi = i; }
+     }
+     return bp;
+ }
+@@ -865,72 +1018,153 @@
+     int L, R;                     /* the span, unwrapped (as found around the line's X0) */
+     double P;                     /* 0: too short to fit, nothing continued */
+     int seam;                     /* [0, w): a row with art all round whose period breaks at the plane's wrap */
+-    uint8_t left[RASTER_REACH];   /* plane x L-1-j: raster_px's form */
+-    uint8_t right[RASTER_REACH];  /* plane x R+j */
++    int w;
++    mutable uint8_t have[2];               /* the 8-px pieces of px[] voted so far (bit j >> 3) */
++    mutable uint8_t px[2][RASTER_REACH];   /* [0] plane x L-1-j, [1] plane x R+j: raster_px's form; read by raster_cont */
++    uint8_t row[1024];                     /* the row's pixels: raster_px of each plane x */
+ };
+ 
++/* The periods found beforehand (tools/fits: every row of the continued scenes' planes, by its content's hash): the
++   fit is a few ms a row on the console and a scene shows hundreds on its first frame. A row not in the table is
++   fitted here as ever, to the same result. p0, i: raster_fit_p's; p0 0 = no period. */
++struct RasterFitRec { uint64_t key; uint16_t p0; uint8_t i, seam; };
++#include "raster_fits.h"
++static const RasterFitRec *raster_known(uint64_t key)
++{
++    int lo = 0, hi = (int)(sizeof k_raster_fits / sizeof k_raster_fits[0]) - 1;
++    while (lo <= hi) {
++        int mid = (lo + hi) / 2;
++        if (k_raster_fits[mid].key == key) return &k_raster_fits[mid];
++        if (k_raster_fits[mid].key < key) lo = mid + 1; else hi = mid - 1;
++    }
++    return nullptr;
++}
++extern "C" { int g_b360_fits_collect; void xlog(const char *fmt, ...); }
++
+ /* plane x X past [L, R): the span's pixels at the multiples of P, by weighted vote */
+-static uint8_t raster_vote(const uint8_t *row, int w, int L, int R, double P, int X)
++struct RasterSteps { int n; double t[1024], wt[1024]; int sh[1024]; };   /* the multiples of P: the same for each X */
++static void raster_steps(RasterSteps &st, int w, double P)
+ {
+-    double votes[128] = {};
+-    int any = 0;
+-    for (int k = 1;; k++) {
++    const double top = 3.0 * w + 2 * RASTER_REACH + 16;   /* past any bound raster_vote can have */
++    st.n = 0;
++    for (int k = 1; st.n < 1024; k++) {
+         double t = k * P;
+-        if (t > (R - L) + abs(X - L) + abs(X - R) + 8) break;
+         int sh = (int)floor(t / 4 + 0.5) * 4;
+         double wt = 1.0 - fabs(sh - t) / 2.5;
+         if (wt < 0.05) wt = 0.05;
++        st.t[st.n] = t; st.sh[st.n] = sh; st.wt[st.n] = wt;
++        st.n++;
++        if (t > top) break;
++    }
++}
++static uint8_t raster_vote(const uint8_t *row, int w, int L, int R, const RasterSteps &st, int X)
++{
++    double votes[128];
++    uint64_t seen[2] = { 0, 0 };
++    const double bound = (R - L) + abs(X - L) + abs(X - R) + 8;
++    for (int k = 0; k < st.n && !(st.t[k] > bound); k++) {
++        const int sh = st.sh[k];
+         for (int sg = 1; sg >= -1; sg -= 2) {
+             int src = X + sg * sh;
+             if (src < L || src >= R) continue;
+-            uint8_t px = row[((src % w) + w) % w];
+-            votes[(px & 0x3F) * 2 + (px >> 6 & 1)] += wt;
+-            any = 1;
++            uint8_t px = row[src & (w - 1)];   /* a plane's width: a power of two */
++            unsigned i = (px & 0x3Fu) * 2 + (px >> 6 & 1);
++            uint64_t bit = 1ull << (i & 63);
++            if (seen[i >> 6] & bit) votes[i] += st.wt[k];
++            else { seen[i >> 6] |= bit; votes[i] = st.wt[k]; }
+         }
+     }
+-    if (!any) return 0;
+-    int b = 0;
+-    for (int i = 1; i < 128; i++)
+-        if (votes[i] > votes[b]) b = i;
++    int b = -1;
++    for (int h = 0; h < 2; h++)
++        for (uint64_t r = seen[h]; r; r &= r - 1) {
++            int i = h * 64 + __builtin_ctzll(r);
++            if (b < 0 || votes[i] > votes[b]) b = i;
++        }
++    if (b < 0) return 0;
+     return (uint8_t)((b >> 1) | ((b & 1) ? 0x40 : 0));
+ }
+ 
+ static std::unordered_map<uint64_t, std::unique_ptr<RasterModel>> s_raster_models;
+-static void raster_models_trim(void) { if (s_raster_models.size() > 4096) s_raster_models.clear(); }
++/* the continued pixel j past the span (side 0 left, 1 right), voted the first time its 8-px piece is asked for */
++static uint8_t raster_cont(const RasterModel *m, int side, int j)
++{
++    if (!(m->have[side] >> (j >> 3) & 1)) {
++        static RasterSteps st;
++        static double st_P;
++        static int st_w;
++        if (st_P != m->P || st_w != m->w) { raster_steps(st, m->w, m->P); st_P = m->P; st_w = m->w; }
++        for (int k = j & ~7, e = k + 8; k < e; k++)
++            m->px[side][k] = raster_vote(m->row, m->w, m->L, m->R, st, side ? m->R + k : m->L - 1 - k);
++        m->have[side] |= (uint8_t)(1u << (j >> 3));
++    }
++    return m->px[side][j];
++}
++
++static int s_rs_cover = -1;  /* the line's x 0-15 cover, for raster_line_row (-1: the machine's now) */
++static uint32_t s_models_epoch;   /* a fit's pointer holds for its epoch */
++static void raster_models_trim(void) { if (s_raster_models.size() > 4096) { s_raster_models.clear(); s_models_epoch++; } }
+ static uint64_t s_raster_fits;
+ 
++static const RasterModel *raster_model_(const RasterGeom &g, int Y, int L, int R);
+ static const RasterModel *raster_model(const RasterGeom &g, int Y, int L, int R)
+ {
++    RowMemo &e = row_memo(g, Y);
++    if (e.m && e.epoch == s_models_epoch && e.L == L && e.R == R) return e.m;
++    const RasterModel *r = raster_model_(g, Y, L, R);
++    e.epoch = s_models_epoch; e.L = L; e.R = R; e.m = r;
++    return r;
++}
++static const RasterModel *raster_model_(const RasterGeom &g, int Y, int L, int R)
++{
+     /* the row's content: each cell's word and the 4 pattern bytes of its pixel row */
+     uint64_t h = 1469598103934665603ull;
+-    auto mix = [&](const void *p, size_t n) {
+-        const uint8_t *b = (const uint8_t *)p;
+-        for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
+-    };
++    auto mix64 = [&](uint64_t v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; };
+     for (int cx = 0; cx < g.wc; cx++) {
+         uint16_t e = raster_word(g, cx, Y);
+         int fy = (e & 0x1000) ? 7 - (Y & 7) : (Y & 7);
+         const uint8_t *pat = &g.v->vram[(uint16_t)((e & 0x7FF) * 32 + fy * 4)];
+-        mix(&e, sizeof e);
+-        mix(pat, 4);
++        uint32_t pw = (uint32_t)pat[0] << 24 | (uint32_t)pat[1] << 16 | (uint32_t)pat[2] << 8 | pat[3];
++        mix64((uint64_t)e << 32 | pw);
+     }
+-    mix(&g.wc, sizeof g.wc);
+-    mix(&L, sizeof L);
+-    mix(&R, sizeof R);
+-    auto it = s_raster_models.find(h);
++    const uint64_t content = h;
++    mix64((uint64_t)g.wc << 32 | (uint32_t)L);
++    mix64((uint64_t)(uint32_t)R);
++    const uint64_t map_key = h;
++    auto it = s_raster_models.find(map_key);
+     if (it != s_raster_models.end()) return it->second.get();
+-    uint8_t row[1024];
+-    for (int X = 0; X < g.w; X++) row[X] = raster_px(g, X, Y);
+     std::unique_ptr<RasterModel> m(new RasterModel());
++    uint8_t *const row = m->row;
++    for (int cx = 0; cx < g.wc; cx++) {   /* raster_px of the row, a cell at a time */
++        const uint16_t e = raster_word(g, cx, Y);
++        const int fy = (e & 0x1000) ? 7 - (Y & 7) : (Y & 7), at = ((e >> 13) & 3) * 16 | ((e & 0x8000) ? 0x40 : 0);
++        const uint8_t *pat = &g.v->vram[(uint16_t)((e & 0x7FF) * 32 + fy * 4)];
++        for (int fx = 0; fx < 8; fx++) {
++            const int nib = (fx & 1) ? pat[fx >> 1] & 15 : pat[fx >> 1] >> 4;
++            row[cx * 8 + ((e & 0x0800) ? 7 - fx : fx)] = (uint8_t)(nib ? at | nib : 0);
++        }
++    }
++    m->w = g.w;
++    /* the table's key: the content and where the span lies in it, however often the plane wrapped */
++    h = content;
++    mix64((uint64_t)g.wc << 32 | (uint32_t)(L & (g.w - 1)));
++    mix64((uint64_t)(uint32_t)(R - L));
++    const uint64_t key = h;
++    const RasterFitRec *known = g_b360_fits_collect ? nullptr : raster_known(key);
++    if (known) {
++        m->L = L;
++        m->R = R;
++        m->P = known->p0 ? raster_fit_p(known->p0, known->i) : 0;
++        m->seam = known->seam;
++        const RasterModel *r = m.get();
++        s_raster_models[map_key] = std::move(m);
++        return r;
++    }
+     m->L = L;
+     m->R = R;
+     std::vector<uint8_t> s((size_t)(R - L));
+     for (int X = L; X < R; X++) s[(size_t)(X - L)] = row[((X % g.w) + g.w) % g.w] & 0x3F;
+-    m->P = raster_fit(s.data(), R - L);
+-    for (int j = 0; j < RASTER_REACH; j++) {
+-        m->left[j] = m->P > 0 ? raster_vote(row, g.w, L, R, m->P, L - 1 - j) : 0;
+-        m->right[j] = m->P > 0 ? raster_vote(row, g.w, L, R, m->P, R + j) : 0;
+-    }
++    int fp0, fi;
++    m->P = raster_fit(s.data(), R - L, &fp0, &fi);
+     /* the whole row (art all round, raster_line_row): does its period carry across the wrap? The row's
+        own pixels either side of plane x 0 against what its period predicts there. A seam only in a row
+        its period predicts inside: the same prediction at four places away from the wrap (the other
+@@ -939,14 +1173,16 @@
+        game's own art, left as drawn (v1.7 continued the lab's and drew a dark block at its left edge) */
+     if (L == 0 && R == g.w && m->P > 0) {
+         int off = 0, in = 0, n_in = 0;
++        static RasterSteps st;
++        raster_steps(st, g.w, m->P);
+         for (int j = 0; j < RASTER_SEAM_PROBE; j++) {
+-            off += (m->right[j] & 0x7F) != (row[j] & 0x7F);
+-            off += (m->left[j] & 0x7F) != (row[g.w - 1 - j] & 0x7F);
++            off += (raster_cont(m.get(), 1, j) & 0x7F) != (row[j] & 0x7F);
++            off += (raster_cont(m.get(), 0, j) & 0x7F) != (row[g.w - 1 - j] & 0x7F);
+         }
+         for (int k = 1; k <= 4; k++)
+             for (int j = 0; j < RASTER_SEAM_PROBE / 2; j++, n_in++) {
+                 int X = g.w * k / 5 + j;
+-                in += (raster_vote(row, g.w, 0, g.w, m->P, X) & 0x7F) != (row[X] & 0x7F);
++                in += (raster_vote(row, g.w, 0, g.w, st, X) & 0x7F) != (row[X] & 0x7F);
+             }
+         /* the wrap over a quarter unequal, inside under an eighth */
+         m->seam = off * 4 > 2 * RASTER_SEAM_PROBE && in * 8 < n_in;
+@@ -955,11 +1191,26 @@
+                     2 * RASTER_SEAM_PROBE, in, n_in, m->seam ? "seam" : "no");
+     }
+     s_raster_fits++;
++    if (g_b360_fits_collect) xlog("fit %08X%08X %d %d %d", (unsigned)(key >> 32), (unsigned)key, fp0, fi, m->seam);
+     const RasterModel *r = m.get();
+-    s_raster_models[h] = std::move(m);
++    s_raster_models[map_key] = std::move(m);
+     return r;
+ }
+ 
++/* tools/fits (fits_collect.txt beside the .xex): every row of both planes fitted, for the table */
++static void raster_collect(const GVDP *v)
++{
++    for (int p = 0; p < 2; p++) {
++        const RasterGeom g = raster_geom(v, p);
++        for (int Y = 0; Y < g.h; Y++)
++            for (int X0 = 0; X0 < g.w; X0 += 64) {
++                int L, R, sp = raster_span(g, Y, X0, &L, &R);
++                if (sp == 2) { const RasterModel *m = raster_model(g, Y, 0, g.w); (void)m; break; }
++                if (sp == 1 && R - L >= 288) raster_model(g, Y, L, R);
++            }
++    }
++}
++
+ /* one line's view of a row: whether the wide view continues it there, and where */
+ struct RasterLine { int Y, on, v0, L, R; const RasterModel *m; };   /* m: the fit (scenes continued only) */
+ 
+@@ -984,8 +1235,13 @@
+     while (v0 + 160 >= R + g.w / 2) v0 -= g.w;
+     /* the 4:3 view: x 0-319, but for x 0-15 where the game covers them (Spr_MaskLeftColumn, g_SceneFixedSpr:
+        the spotted room, whose picture starts under the cover at its left end) */
+-    int cover = m8(0xFFF4E8u) ? 16 : 0;
++    int cover = s_rs_cover >= 0 ? s_rs_cover : m8(0xFFF4E8u) ? 16 : 0;
+     if (!(L <= v0 + cover && R >= v0 + 320 && (L > v0 + x0 || R < v0 + x1))) return rl;
++    /* the same row on lines at other scrolls comes unwrapped a plane's width apart: one place for its fit */
++    const int turn = L & ~(g.w - 1);
++    L -= turn;
++    R -= turn;
++    v0 -= turn;
+     rl.on = 1;
+     rl.v0 = v0;
+     rl.L = L;
+@@ -1004,13 +1260,13 @@
+     if (Xu < rl.m->L) {
+         int j = rl.m->L - 1 - Xu;
+         if (j >= RASTER_REACH) return 0;
+-        *px = rl.m->left[j];
++        *px = raster_cont(rl.m, 0, j);
+         return 1;
+     }
+     if (Xu >= rl.m->R) {
+         int j = Xu - rl.m->R;
+         if (j >= RASTER_REACH) return 0;
+-        *px = rl.m->right[j];
++        *px = raster_cont(rl.m, 1, j);
+         return 1;
+     }
+     return 0;
+@@ -1039,6 +1295,11 @@
+     int mode, fit, line, x0, x1, hs[2], X0[2], n[2];   /* fit: the scene is continued (its rows fitted) */
+     RasterGeom g[2];
+     RasterLine rows[2][8];
++    int ready, Yc[2];            /* full V-scroll: each plane meets one row all along the line */
++    const RasterLine *rlc[2];
++    const uint8_t *eset;         /* RV_ENGINE: the margin columns' V-scroll */
++    const uint16_t (*eval)[2];
++    int any;                     /* a plane's row of this line is continued at all (else no pixel is) */
+ };
+ 
+ /* the V-scroll screen x is drawn with (2-cell columns: the margins' fills, else the clamp) */
+@@ -1051,8 +1312,8 @@
+         return vscroll_at(p, plane, x) & 0x3FF;
+     }
+     const uint16_t *vs = lv.mode == RV_LINES ? s_line_vsram[lv.line] : v->vsram;
+-    const uint8_t *set = lv.mode == RV_LINES ? s_line_vset[lv.line] : s_eng_vcol_set;
+-    const uint16_t (*val)[2] = lv.mode == RV_LINES ? s_line_vval[lv.line] : s_eng_vcol;
++    const uint8_t *set = lv.mode == RV_LINES ? s_line_vset[lv.line] : lv.eset;
++    const uint16_t (*val)[2] = lv.mode == RV_LINES ? s_line_vval[lv.line] : lv.eval;
+     int col = x >= 0 ? (x >> 4) : -((15 - x) >> 4);
+     if (col >= 0 && col < 20) return vs[col * 2 + plane] & 0x3FF;
+     int k = col - GVDP_WS_VCOL_FIRST;
+@@ -1064,6 +1325,8 @@
+ {
+     lv.v = v;
+     lv.mode = mode;
++    lv.eset = s_eng_vcol_set;
++    lv.eval = s_eng_vcol;
+     lv.fit = mode != RV_LINES || raster_scene();
+     lv.line = line;
+     lv.x0 = x0;
+@@ -1074,6 +1337,7 @@
+         lv.X0[p] = (160 - lv.hs[p]) & (lv.g[p].w - 1);
+         lv.n[p] = 0;
+     }
++    lv.ready = 0;
+ }
+ 
+ static const RasterLine &rlv_row(RasterLineView &lv, int p, int Y)
+@@ -1081,7 +1345,9 @@
+     for (int i = 0; i < lv.n[p]; i++)
+         if (lv.rows[p][i].Y == Y) return lv.rows[p][i];
+     int i = lv.n[p] < 8 ? lv.n[p]++ : 7;
++    const uint64_t t0 = wsr_tb();
+     lv.rows[p][i] = raster_line_row(lv.g[p], Y, lv.X0[p], lv.x0, lv.x1, lv.fit);
++    g_b360_prof[23] += wsr_tb() - t0;
+     return lv.rows[p][i];
+ }
+ 
+@@ -1091,6 +1357,21 @@
+ {
+     uint8_t px[2];
+     int sub = 0;
++    if (!(lv.v->reg[11] & 4)) {
++        if (!lv.ready) {
++            for (int p = 0; p < 2; p++) {
++                lv.Yc[p] = (lv.line + raster_vs(lv, p, 0)) & (lv.g[p].h - 1);
++                lv.rlc[p] = &rlv_row(lv, p, lv.Yc[p]);
++            }
++            lv.any = (lv.rlc[0]->on && lv.rlc[0]->m && lv.rlc[0]->m->P > 0) || (lv.rlc[1]->on && lv.rlc[1]->m && lv.rlc[1]->m->P > 0);
++            lv.ready = 1;
++        }
++        if (!lv.any) return 0;   /* neither row is continued: no pixel of the line is the model's */
++        for (int p = 0; p < 2; p++) {
++            if (raster_at(*lv.rlc[p], x, &px[p])) sub = 1;
++            else px[p] = raster_px(lv.g[p], x - lv.hs[p], lv.Yc[p]);
++        }
++    } else
+     for (int p = 0; p < 2; p++) {
+         const RasterGeom &g = lv.g[p];
+         int Y = (lv.line + raster_vs(lv, p, x)) & (g.h - 1);
+@@ -1109,38 +1390,146 @@
+     return sub;
+ }
+ 
++/* raster_pixel's answer alone (a plane is continued at screen x), without the pixel */
++static int raster_sub(RasterLineView &lv, int x)
++{
++    const int vcol = (lv.v->reg[11] & 4) != 0;
++    if (!vcol && !lv.ready) {
++        for (int p = 0; p < 2; p++) {
++            lv.Yc[p] = (lv.line + raster_vs(lv, p, 0)) & (lv.g[p].h - 1);
++            lv.rlc[p] = &rlv_row(lv, p, lv.Yc[p]);
++        }
++        lv.any = (lv.rlc[0]->on && lv.rlc[0]->m && lv.rlc[0]->m->P > 0) || (lv.rlc[1]->on && lv.rlc[1]->m && lv.rlc[1]->m->P > 0);
++        lv.ready = 1;
++    }
++    if (!vcol && !lv.any) return 0;
++    for (int p = 0; p < 2; p++) {
++        const RasterLine &rl = vcol ? rlv_row(lv, p, (lv.line + raster_vs(lv, p, x)) & (lv.g[p].h - 1)) : *lv.rlc[p];
++        if (!rl.on || !rl.m || rl.m->P <= 0 || (rl.m->seam && s_plant_seam)) continue;
++        const int Xu = rl.v0 + x;
++        if (Xu < rl.m->L ? rl.m->L - 1 - Xu < RASTER_REACH : Xu >= rl.m->R && Xu - rl.m->R < RASTER_REACH) return 1;
++    }
++    return 0;
++}
++
+ static uint8_t s_rs_sprite[224][GVDP_MAX_WIDTH];   /* the machine's frames: the sprite layer's opaque columns before the view's */
+ static uint64_t s_rs_painted;
+ static int s_rs_last_line = 1 << 30;
+ static const GVDP *s_rs_last_v;
+ 
+ /* the host sprite layer's line (ws_draw's draw_line, after the street's) */
++static bool rs_checks(void);   /* the dev checks run (check_raster reads s_rs_sprite) */
++
++/* screen x [xa, xb), all in one V-scroll column: raster_pixel for each pixel no sprite drew, the rows and the
++   continued ranges found once, each plane's cell once */
++static void raster_run(RasterLineView &lv, const GVDPSpriteLayer *layer, int xa, int xb)
++{
++    struct { const RasterModel *m; int lo0, lo1, hi0, hi1, Y, cell; uint32_t pw; uint8_t at; int hf; } q[2];
++    for (int p = 0; p < 2; p++) {
++        q[p].Y = (lv.line + raster_vs(lv, p, xa)) & (lv.g[p].h - 1);
++        const RasterLine &rl = rlv_row(lv, p, q[p].Y);
++        const int on = rl.on && rl.m && rl.m->P > 0 && !(rl.m->seam && s_plant_seam);
++        q[p].m = on ? rl.m : nullptr;
++        q[p].cell = -1;
++        q[p].lo0 = q[p].lo1 = q[p].hi0 = q[p].hi1 = 0;
++        if (on) {   /* continued: x [lo0, lo1) left of the span, [hi0, hi1) right of it */
++            q[p].lo1 = rl.m->L - rl.v0;
++            q[p].lo0 = q[p].lo1 - RASTER_REACH;
++            q[p].hi0 = rl.m->R - rl.v0;
++            q[p].hi1 = q[p].hi0 + RASTER_REACH;
++            if (!((xa < q[p].lo1 && xb > q[p].lo0) || (xa < q[p].hi1 && xb > q[p].hi0))) q[p].m = nullptr;
++        }
++    }
++    if (!q[0].m && !q[1].m) return;
++    const uint8_t bd = lv.v->reg[7] & 0x3F;
++    for (int x = xa; x < xb; x++) {
++        const int ox = x + layer->offset;
++        if (layer->opaque[ox]) continue;
++        int side[2];
++        for (int p = 0; p < 2; p++)
++            side[p] = !q[p].m ? 0 : x < q[p].lo1 ? (x >= q[p].lo0 ? 1 : 0) : x >= q[p].hi0 && x < q[p].hi1 ? 2 : 0;
++        if (!(side[0] | side[1])) continue;
++        unsigned px[2];
++        for (int p = 0; p < 2; p++) {
++            if (side[p] == 1) { px[p] = raster_cont(q[p].m, 0, q[p].lo1 - 1 - x); continue; }
++            if (side[p] == 2) { px[p] = raster_cont(q[p].m, 1, x - q[p].hi0); continue; }
++            const RasterGeom &g = lv.g[p];
++            const int X = (x - lv.hs[p]) & (g.w - 1);
++            if ((X >> 3) != q[p].cell) {
++                q[p].cell = X >> 3;
++                const uint16_t e = raster_word(g, X >> 3, q[p].Y);
++                const int fy = (e & 0x1000) ? 7 - (q[p].Y & 7) : (q[p].Y & 7);
++                const uint8_t *t = &g.v->vram[(uint16_t)((e & 0x7FF) * 32 + fy * 4)];
++                q[p].pw = (uint32_t)t[0] << 24 | (uint32_t)t[1] << 16 | (uint32_t)t[2] << 8 | t[3];
++                q[p].at = (uint8_t)(((e >> 13) & 3) * 16 | ((e & 0x8000) ? 0x40 : 0));
++                q[p].hf = (e & 0x0800) != 0;
++            }
++            const int fx = q[p].hf ? 7 - (X & 7) : (X & 7);
++            const unsigned nib = (q[p].pw >> (28 - 4 * fx)) & 15;
++            px[p] = nib ? (q[p].at | nib) : 0;
++        }
++        const unsigned a = px[0], b = px[1];
++        uint8_t idx = bd;
++        if ((a & 15) && (a & 0x40)) idx = a & 0x3F;
++        else if ((b & 15) && (b & 0x40)) idx = b & 0x3F;
++        else if (a & 15) idx = a & 0x3F;
++        else if (b & 15) idx = b & 0x3F;
++        layer->index[ox] = idx;
++        layer->opaque[ox] = 1;
++        layer->high[ox] = 1;   /* the composite itself: in front of the planes it was made from */
++        s_rs_painted++;
++    }
++}
++
++extern "C" int ws_raster_any(void)
++{
++    return g_opt.widescreen && g_ws_view.margin && (s_st.on || (raster_scene() && !(vdp()->reg[12] & 0x08)));
++}
++extern "C" void ws_raster_defer(WsRasterJob *j) { s_raster_job = j; if (j) j->on = j->street = 0; }
++
+ extern "C" void ws_raster_line(const GVDP *v, const GVDPSpriteLayer *layer)
+ {
+     int line = layer->line;
+     if (!g_opt.widescreen || !g_ws_view.margin || line < 0 || line >= 224) return;
+     if (!raster_scene() || (v->reg[12] & 0x08)) return;   /* shadow/highlight: none of the four */
++    WsRasterJob own, *j = s_raster_job ? s_raster_job : &own;
++    j->on = 1;
++    j->cover = m8(0xFFF4E8u) ? 16 : 0;
++    j->margin = g_ws_view.margin;
++    j->shift = g_ws_view.shift;
++    static_assert(sizeof j->vval == sizeof s_eng_vcol && sizeof j->vset == sizeof s_eng_vcol_set, "WS_NCOL");
++    memcpy(j->vset, s_eng_vcol_set, sizeof j->vset);
++    memcpy(j->vval, s_eng_vcol, sizeof j->vval);
++    if (!s_raster_job) ws_raster_run(v, layer, j);
++}
++
++extern "C" void ws_raster_run(const GVDP *v, const GVDPSpriteLayer *layer, const WsRasterJob *j)
++{
++    const int line = layer->line;
+     if (v != s_rs_last_v || line <= s_rs_last_line) raster_pass(v);   /* a frame begins */
+     s_rs_last_v = v;
+     s_rs_last_line = line;
++    s_rs_cover = j->cover;
+     /* the 4:3 view's columns are never drawn, but for the x 0-15 the game covers (the centre check skips them;
+        the wide view moves the cover off: hud_move) */
+-    int cover = m8(0xFFF4E8u) ? 16 : 0;
+-    int c0 = layer->offset - g_ws_view.shift + cover, c1 = layer->offset - g_ws_view.shift + 320;
+-    if (v == vdp())
++    if (g_b360_fits_collect && line == 0) raster_collect(v);
++    int c0 = layer->offset - j->shift + j->cover, c1 = layer->offset - j->shift + 320;
++    if (v == vdp() && rs_checks())
+         for (int ox = 0; ox < layer->total && ox < GVDP_MAX_WIDTH; ox++) s_rs_sprite[line][ox] = layer->opaque[ox];
+     RasterLineView lv;
+-    rlv_init(lv, v, RV_ENGINE, line, -g_ws_view.margin + g_ws_view.shift, 320 + g_ws_view.margin + g_ws_view.shift);
+-    for (int ox = 0; ox < layer->total; ox++) {
+-        if (ox == c0) { ox = c1 - 1; continue; }
+-        if (layer->opaque[ox]) continue;
+-        int idx, hi;
+-        if (!raster_pixel(lv, ox - layer->offset, &idx, &hi)) continue;
+-        layer->index[ox] = (uint8_t)idx;
+-        layer->opaque[ox] = 1;
+-        layer->high[ox] = 1;   /* the composite itself: in front of the planes it was made from */
+-        s_rs_painted++;
+-    }
++    rlv_init(lv, v, RV_ENGINE, line, -j->margin + j->shift, 320 + j->margin + j->shift);
++    lv.eset = j->vset;
++    lv.eval = j->vval;
++    const int vcol = (v->reg[11] & 4) != 0;
++    const int part[2][2] = { { 0, c0 < layer->total ? c0 : layer->total }, { c1, layer->total } };   /* the margins */
++    for (int k = 0; k < 2; k++)
++        for (int x = part[k][0] - layer->offset, end = part[k][1] - layer->offset; x < end;) {
++            int to = vcol ? (x & ~15) + 16 : end;
++            if (to > end) to = end;
++            raster_run(lv, layer, x, to);
++            x = to;
++        }
++    s_rs_cover = -1;
+ }
+ 
+ /* Plane B's word at screen (x, y) as the wide view shows it (pixel_drawn, check_whole) */
+@@ -1162,8 +1551,7 @@
+             lv_line = y;
+             lv_pass = s_rt_pass;
+         }
+-        int idx, hi;
+-        if (raster_pixel(lv, x, &idx, &hi)) return 1;
++        if (raster_sub(lv, x)) return 1;
+     }
+     return cell_at(p, 0, x, y) != 0x05FC || cell_at(p, 1, x, y) != 0x05FC;
+ }
+@@ -1258,7 +1646,79 @@
+ static void content_bars(const Planes &p, int m, int *bar_l, int *bar_r)
+ {
+     *bar_l = *bar_r = 0;
++#ifdef BR_XBOX360
++    nm_render_drain();    /* the second renderer thread uses the rows' tables too */
++#endif
+     raster_pass(vdp());   /* R38: the rows as they stand (pixel_drawn) */
++    if ((s_st.on || !raster_scene()) && !p.vcol) {
++        /* the plain scene: pixel_drawn is the two planes' name-table words at the pixel, whose line scrolls
++           do not change along the line: the same words, the scrolls taken once a line */
++        const int wmask = p.wcells * 8 - 1, hmask = p.hcells * 8 - 1;
++        const int vs0 = vdp()->vsram[0] & 0x7FF, vs1 = vdp()->vsram[1] & 0x7FF;
++        for (int y = 0; y < 224; y++) {
++            const int hs0 = hscroll_at(p, 0, y), hs1 = hscroll_at(p, 1, y);
++            const uint32_t row0 = p.base[0] + (uint32_t)((((y + vs0) & hmask) >> 3) * p.wcells) * 2u;
++            const uint32_t row1 = p.base[1] + (uint32_t)((((y + vs1) & hmask) >> 3) * p.wcells) * 2u;
++            auto drawn = [&](int x) {
++                if (s_st.on && (x < 0 || x >= 320)) {   /* the street's margins: plane B as folded */
++                    int fold, px, py;
++                    uint16_t bw = street_bword(vdp(), p.base[1], hs1, vs1, x, y, &fold, &px, &py);
++                    return vram16(row0 + (uint32_t)(((x - hs0) & wmask) >> 3) * 2u) != 0x05FC || bw != 0x05FC;
++                }
++                return vram16(row0 + (uint32_t)(((x - hs0) & wmask) >> 3) * 2u) != 0x05FC ||
++                       vram16(row1 + (uint32_t)(((x - hs1) & wmask) >> 3) * 2u) != 0x05FC;
++            };
++            if (drawn(0))
++                for (int x = -1; x >= -m + *bar_l; x--)
++                    if (!drawn(x)) { *bar_l = m + x + 1; break; }
++            if (drawn(319))
++                for (int x = 320; x < 320 + m - *bar_r; x++)
++                    if (!drawn(x)) { *bar_r = 320 + m - x; break; }
++        }
++        return;
++    }
++    if (!s_st.on) {
++        /* the raster and the column scenes: pixel_drawn's name-table words first, which hold for a run of pixels
++           (a cell of each plane, a V-scroll column); the costly model of a continued row (raster_pixel) is asked
++           only where both words are the clear tile */
++        const int wmask = p.wcells * 8 - 1, hmask = p.hcells * 8 - 1;
++        const int raster = raster_scene();
++        for (int y = 0; y < 224; y++) {
++            const int hs[2] = { hscroll_at(p, 0, y), hscroll_at(p, 1, y) };
++            auto blank = [&](int x) {
++                for (int q = 0; q < 2; q++) {
++                    const int px = (x - hs[q]) & wmask, py = (y + vscroll_at(p, q, x)) & hmask;
++                    if (vram16(p.base[q] + (uint32_t)((py >> 3) * p.wcells + (px >> 3)) * 2u) != 0x05FC) return 0;
++                }
++                return 1;
++            };
++            if (!blank(0)) {
++                const int end = -m + *bar_l;
++                for (int x = -1; x >= end;) {
++                    int a = ((x - hs[0]) & 7) + 1, b = ((x - hs[1]) & 7) + 1, n = a < b ? a : b;
++                    if (p.vcol && (x & 15) + 1 < n) n = (x & 15) + 1;
++                    if (!blank(x)) { x -= n; continue; }
++                    int stop = 0;
++                    for (; n > 0 && x >= end; n--, x--)
++                        if (!raster || !pixel_drawn(p, x, y)) { *bar_l = m + x + 1; stop = 1; break; }
++                    if (stop) break;
++                }
++            }
++            if (!blank(319)) {
++                const int end = 320 + m - *bar_r;
++                for (int x = 320; x < end;) {
++                    int a = 8 - ((x - hs[0]) & 7), b = 8 - ((x - hs[1]) & 7), n = a < b ? a : b;
++                    if (p.vcol && 16 - (x & 15) < n) n = 16 - (x & 15);
++                    if (!blank(x)) { x += n; continue; }
++                    int stop = 0;
++                    for (; n > 0 && x < end; n--, x++)
++                        if (!raster || !pixel_drawn(p, x, y)) { *bar_r = 320 + m - x; stop = 1; break; }
++                    if (stop) break;
++                }
++            }
++        }
++        return;
++    }
+     for (int y = 0; y < 224; y++) {
+         if (pixel_drawn(p, 0, y))
+             for (int x = -1; x >= -m + *bar_l; x--)
+@@ -2756,8 +3216,15 @@
+     g_enh.ws.balloon_cells_hidden += (uint64_t)blanked;
+ }
+ 
++/* The checks (R-numbered measurements against the model: counters, error notes, dumps) cost milliseconds a
++   frame on the console and change nothing the player sees: off unless BR_WS_CHECKS=1 (a dev run). */
++static const bool s_ws_checks = getenv("BR_WS_CHECKS") && *getenv("BR_WS_CHECKS") == '1';
++static bool rs_checks(void) { return s_ws_checks; }
++extern "C" volatile uint64_t g_b360_prof[24];
++static inline uint64_t wsp_tb(void) { uint64_t t; __asm__ volatile("mftb %0" : "=r"(t)); return t; }
+ extern "C" void ws_frame_setup(void)
+ {
++    uint64_t t0 = wsp_tb();
+     ws_draw_follow_option();   /* the margins' draws: the option as it is now (auto, F10), not at power-on */
+     screen_now();
+     g_ws_view.gameplay = is_gameplay();
+@@ -2782,7 +3249,7 @@
+         return;
+     }
+     g_enh.ws.active = 1;
+-    play_frame();   /* before the window: the game's VRAM, the view's statics of the last frame unused */
++    if (s_ws_checks) play_frame();   /* before the window: the game's VRAM, the view's statics of the last frame unused */
+     journal_begin();
+     g_ws_window = 1;
+     s_renderer_wide = 1;
+@@ -2873,10 +3340,19 @@
+ }
+ 
+ /* After it: the bars, the measurements on gameplay frames, then VRAM as the game left it. */
++/* The checks (R-numbered measurements against the model: counters, error notes, dumps) cost milliseconds a
++   frame on the console and change nothing the player sees: off unless BR_WS_CHECKS=1 (a dev run). */
++#ifdef BR_XBOX360
++extern "C" void nm_bars_due(void);
++#endif
+ extern "C" void ws_frame_check(void)
+ {
+     restream(0);   /* the checks see the margins the view streamed */
+-    dump_frame();
++    if (s_ws_checks) dump_frame();
++#ifdef BR_XBOX360
++    if (g_opt.widescreen && !s_ws_checks) nm_bars_due();   /* the bars alone, when the picture is taken (machine.cpp) */
++    else
++#endif
+     if (g_opt.widescreen) {
+         int stride, w, h;
+         uint32_t *fb = (uint32_t *)nm_framebuffer(&stride, &w, &h);
+@@ -2884,8 +3360,8 @@
+         if (checked) hud_bars_before(g_ws_view.margin, fb, stride, w, h);
+         ws_bars_paint(&g_ws_bars, fb, stride, w, h);   /* the bars: black past the map's ends (R16), the HUD over them */
+         bool hud_hidden = checked && hud_bars_after(fb, stride, w);
+-        enh_ws_screen(s_screen_id, s_screen_wide ? "wide" : "4:3");
+-        if (g_ws_view.gameplay) {
++        if (s_ws_checks) enh_ws_screen(s_screen_id, s_screen_wide ? "wide" : "4:3");
++        if (s_ws_checks && g_ws_view.gameplay) {
+             g_enh.ws.gameplay_frames++;
+             int m = g_ws_view.margin;
+             if (m) {
+@@ -2901,8 +3377,10 @@
+             }
+             check_sprites(m, hud_hidden);
+         }
+-        check_host(g_ws_view.margin, g_ws_view.margin ? g_ws_view.shift : 0, g_ws_view.gameplay);
+-        shot();
++        if (s_ws_checks) {
++            check_host(g_ws_view.margin, g_ws_view.margin ? g_ws_view.shift : 0, g_ws_view.gameplay);
++            shot();
++        }
+     }
+     g_ws_window = 0;
+     unshift_vram();
+@@ -2965,6 +3443,9 @@
+            replay, and with --no-render (the user's crash report, 2026-11-30: no-render parted from
+            render at sync 1915, a left bar of 7-38 px where the drawn frames showed the street). A
+            fresh sign memory too: whether a margin pixel is drawn never depends on a sign's state. */
++#ifdef BR_XBOX360
++        nm_render_drain();
++#endif
+         Street keep_st = s_st;
+         StreetSaved mem = {};
+         street_now(p, WS_MARGIN, &mem);
+--- a/recomp/platform/native/widescreen.h	2026-12-24 13:05:10.288529763 -0300
++++ b/recomp/platform/native/widescreen.h	2026-12-24 13:05:25.644523308 -0300
+@@ -71,6 +71,18 @@
+ /* ... then the raster scenes' rows continued past the game's art (R38, widescreen.cpp "the raster
+    scenes' rows continued") */
+ void ws_raster_line(const struct GVDP *v, const struct GVDPSpriteLayer *layer);
++/* The same with the machine's state it reads taken when the line was prepared, so that the second renderer thread
++   (machine.cpp) can run it: while a job is set, ws_raster_line only fills it. */
++typedef struct WsRasterJob {
++    int on, cover, margin, shift;
++    int street;              /* the stage 1 street's folded plane B, before the rows */
++    uint8_t vset[GVDP_WS_VCOL_LAST - GVDP_WS_VCOL_FIRST + 1];
++    uint16_t vval[GVDP_WS_VCOL_LAST - GVDP_WS_VCOL_FIRST + 1][2];
++} WsRasterJob;
++void ws_raster_defer(WsRasterJob *j);
++int  ws_raster_any(void);       /* this display has such lines */
++void ws_street_run(const GVDP *v, const GVDPSpriteLayer *layer, const WsRasterJob *j);
++void ws_raster_run(const GVDP *v, const GVDPSpriteLayer *layer, const WsRasterJob *j);
+ 
+ /* The margin columns of 2-cell V-scroll, through the view (the engine's gvdp_*_ws_vscroll_column*,
+    recorded: the raster view draws with what the engine draws) */
+--- a/recomp/platform/native/ws_draw.cpp	2026-12-24 13:05:10.248529765 -0300
++++ b/recomp/platform/native/ws_draw.cpp	2026-12-24 13:05:25.596523312 -0300
+@@ -286,9 +286,16 @@
+ static void draw_line(void *user, const GVDP *v, const GVDPSpriteLayer *layer)
+ {
+     (void)user;
++    extern volatile uint64_t g_b360_prof[24];
++    uint64_t a0, a1, a2, a3;
++    __asm__ volatile("mftb %0" : "=r"(a0));
+     draw_pieces(v, layer);
++    __asm__ volatile("mftb %0" : "=r"(a1));
+     ws_street_line(v, layer);
++    __asm__ volatile("mftb %0" : "=r"(a2));
+     ws_raster_line(v, layer);
++    __asm__ volatile("mftb %0" : "=r"(a3));
++    g_b360_prof[19] += a1 - a0; g_b360_prof[20] += a2 - a1; g_b360_prof[21] += a3 - a2;
+ }
+ 
+ /* ---- branch snapshots, power-on ------------------------------------------------------------ */
