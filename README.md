@@ -31,6 +31,9 @@ para fornecer gráficos, sons e fases.
 - **Imagem.** Estilos prontos (nítido, TV de tubo, fliperama, LCD e suave) ou ajuste manual: filtros, pixel quadrado, escala
   inteira, scanlines, máscara, curvatura e cores.
 - **Som.** Volume separado para música e efeitos. A música tem canais próprios, e os efeitos não cortam mais as notas.
+- **Dificuldade ajustável.** Dano recebido de 0 a 200% e número de fichas, até infinitas. O padrão é o jogo original.
+- **Reduzir clarões.** Escurece os clarões repentinos da tela toda, para quem se incomoda com luz piscando. Diminui, mas não
+  elimina: **não é proteção médica**.
 - **Ajustes do jogo.** Fase inicial, vidas (até infinitas), nível da arma e o que acontece com ela quando você perde uma vida.
 - **Controles.** Mapeamento de cada botão, vibração, repetição automática e dois jogadores. O jogo pausa se o controle desconectar.
 
@@ -123,11 +126,10 @@ Tudo pode ser trocado na aba Controles. LT e RT perdem o atalho se você usar es
 
 O port é jogável e ainda está em desenvolvimento.
 
-- **Desempenho:** a meta é 60 fps constantes. Dos 23 pontos de início, 19 foram medidos em um Xbox 360 por um minuto e ficaram em
-  60 fps durante o jogo. Faltam os outros 4, sessões longas e dois jogadores. Nas três fases em perspectiva, a entrada tinha um
-  quadro lento com a tela preta; a correção ainda não foi medida no console.
+- **Desempenho:** a meta é 60 fps constantes. Os 23 pontos de início foram medidos em um Xbox 360 por cinco minutos cada, e nenhuma
+  imagem foi perdida durante o jogo. O quadro mais lento fica na entrada da última fase: 17,8 ms, para um limite de 16,7 ms, sem
+  repetir imagem na TV. As telas de carregamento seguram a imagem por alguns quadros. Com dois jogadores, duas fases foram medidas.
 - **Falta conferir:** uma partida completa, do começo aos créditos, no console.
-- **Planejado:** opção para reduzir clarões, para quem tem sensibilidade à luz, e dificuldade ajustável.
 
 ### Como a fidelidade foi conferida
 
@@ -173,6 +175,14 @@ Para usar outras pastas, defina `B360` (trabalho) e `XSDK`. A ROM não é necess
 | `patches/` | As mudanças no port de PC e no motor |
 | `tools/` | Geradores da fonte e das artes do menu |
 | `LICENSES/` | As licenças de tudo que o port usa |
+
+## Capas
+
+| Capa em português | Capa em inglês | Capa em espanhol |
+|---|---|---|
+| ![](docs/capas/capa-pt.jpg) | ![](docs/capas/capa-en.jpg) | ![](docs/capas/capa-es.jpg) |
+
+Prontas para imprimir. Clique para abrir no tamanho original.
 
 ## Créditos
 

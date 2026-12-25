@@ -178,6 +178,18 @@ extern volatile uint16_t g_pad_live[2];
   X(T_WL_HALF, "Metade (original)", "Half (original)", "Mitad (original)") \
   X(T_WL_ONE, "Um nível", "One level", "Un nivel") \
   X(T_WL_NONE, "Mantém", "Keep", "Mantener") \
+  X(T_DAMAGE, "Dano recebido", "Damage taken", "Daño recibido") \
+  X(T_DAMAGE_D, "Quanta energia cada golpe tira de você. 100% é o jogo original; vale na hora.", "How much energy each hit takes from you. 100% is the original game; applies right away.", "Cuánta energía te quita cada golpe. 100% es el juego original; se aplica al momento.") \
+  X(T_DMG_ORIG, "100% (original)", "100% (original)", "100% (original)") \
+  X(T_DMG_NONE, "Nenhum", "None", "Ninguno") \
+  X(T_CREDITS_N, "Fichas (continuar)", "Credits (continues)", "Fichas (continuar)") \
+  X(T_CREDITS_ND, "Quantas vezes dá para continuar depois do fim de jogo. O número vale no próximo jogo novo; infinitas vale na hora.", "How many times you can continue after game over. The number applies to the next new game; infinite applies right away.", "Cuántas veces puedes continuar tras el fin del juego. El número vale en el próximo juego nuevo; infinitas vale al momento.") \
+  X(T_CRED_ORIG, "6 (original)", "6 (original)", "6 (original)") \
+  X(T_CRED_INF, "Infinitas", "Infinite", "Infinitas") \
+  X(T_FLASH, "Reduzir clarões", "Reduce flashes", "Reducir destellos") \
+  X(T_FLASH_D, "Escurece os clarões repentinos da tela toda. Diminui, mas não elimina, as luzes piscando: não é proteção médica.", "Dims sudden full-screen flashes. It lessens flickering light but does not remove it: this is not medical protection.", "Oscurece los destellos repentinos de toda la pantalla. Reduce, pero no elimina, las luces parpadeantes: no es protección médica.") \
+  X(T_FL_SOFT, "Suave", "Mild", "Suave") \
+  X(T_FL_STRONG, "Forte", "Strong", "Fuerte") \
   X(T_START, "Fase inicial (novo jogo)", "Start stage (new game)", "Fase inicial (juego nuevo)") \
   X(T_START_D, "Todo jogo novo começa nesta fase ou trecho, depois da escolha de personagem. Reinicie o jogo para valer na hora.", "Every new game starts at this stage or section, after player select. Restart the game to apply it right now.", "Cada juego nuevo empieza en esta fase o tramo, tras elegir personaje. Reinicia el juego para aplicarlo ya.") \
   X(T_START_BEGIN, "Início (padrão)", "Beginning (default)", "Inicio (por defecto)") \
@@ -387,6 +399,25 @@ static const char *lives_name(int i)
     snprintf(s_lives_buf[i], sizeof s_lives_buf[i], "%d", map_lives[i]);
     return s_lives_buf[i];
 }
+static const uint16_t ch_flash[] = { T_OFF, T_FL_SOFT, T_FL_STRONG };
+static const uint16_t ch_cred0[] = { T_CRED_ORIG, T_CRED_INF };
+static const int map_damage[] = { 100, 75, 50, 25, 0, 150, 200 };
+static const char *damage_name(int i)
+{
+    static char b[7][8];
+    if (map_damage[i] == 100) return TR(T_DMG_ORIG);
+    if (!map_damage[i]) return TR(T_DMG_NONE);
+    snprintf(b[i], sizeof b[i], "%d%%", map_damage[i]);
+    return b[i];
+}
+static const int map_credits[] = { 0, -1, 1, 2, 3, 4, 5, 7, 8, 9 };
+static const char *credits_name(int i)
+{
+    static char b[10][8];
+    if (i < 2) return TR(ch_cred0[i]);
+    snprintf(b[i], sizeof b[i], "%d", map_credits[i]);
+    return b[i];
+}
 static char s_wlevel_buf[8][8];
 static const char *wlevel_name(int i)
 {
@@ -413,6 +444,7 @@ static const Row k_rows_video[] = {
     ROW_CHOICE(T_STYLE, T_STYLE_D, &s_style, ch_style, 0, 0),
     ROW_CHOICE(T_ASPECT, T_ASPECT_D, &g_cfg.aspect, ch_aspect, ASPECT_AUTO, 0),
     ROW_CHOICE(T_WS, T_WS_D, &g_cfg.widescreen, ch_ws, 2, 0),
+    ROW_CHOICE(T_FLASH, T_FLASH_D, &g_cfg.flashes, ch_flash, 0, 0),
     ROW_CHOICE(T_FILTER, T_FILTER_D, &g_cfg.filter, ch_filter, FILTER_SHARP, 0),
     ROW_TOGGLE(T_INTSCALE, T_INTSCALE_D, &g_cfg.int_scale, 0, 0),
     ROW_CHOICE(T_CRT, T_CRT_D, &g_cfg.crt, ch_crt, CRT_OFF, 0),
@@ -439,6 +471,8 @@ static const Row k_rows_game[] = {
     ROW_TOGGLE(T_AUTOSAVE, T_AUTOSAVE_D, &g_cfg.autosave, 1, 0),
     ROW_TOGGLE(T_REWIND, T_REWIND_D, &g_cfg.rewind, 1, 0),
     ROW_TOGGLE(T_SPRITES, T_SPRITES_D, &g_cfg.unlimited_sprites, 1, 0),
+    { R_CHOICE, T_DAMAGE, T_DAMAGE_D, &g_cfg.damage, 0, 0, 1, F_INT, nullptr, 7, map_damage, damage_name, 7, 0, A_NONE, 100, 0 },
+    { R_CHOICE, T_CREDITS_N, T_CREDITS_ND, &g_cfg.credits, 0, 0, 1, F_INT, nullptr, 10, map_credits, credits_name, 10, 0, A_NONE, 0, 0 },
     { R_CHOICE, T_WLEVEL, T_WLEVEL_D, &g_cfg.weapon_level, 0, 0, 1, F_INT, nullptr, 7, nullptr, wlevel_name, 7, 0, A_NONE, 0, 0 },
     { R_CHOICE, T_LIVES, T_LIVES_D, &g_cfg.lives, 0, 0, 1, F_INT, nullptr, 9, map_lives, lives_name, 9, 0, A_NONE, 0, 0 },
     ROW_CHOICE(T_WLOSS, T_WLOSS_D, &g_cfg.weapon_loss, ch_wloss, 0, 0),

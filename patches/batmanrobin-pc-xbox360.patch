@@ -1,5 +1,51 @@
---- a/recomp/game/c/0117C8.c	2026-12-24 13:05:23.516523491 -0300
-+++ b/recomp/game/c/0117C8.c	2026-12-24 13:05:38.124528738 -0300
+--- a/recomp/game/c/0101CE.c
++++ b/recomp/game/c/0101CE.c
+@@ -40,7 +40,7 @@
+         if (!(pad[2] & PAD_START))
+             return;
+         rec->flags = (uint8_t)(rec->flags | PLAYER_IN_PLAY);
+-        g_Credits -= 1;
++        g_Credits = OPT_SPEND_CREDIT(g_Credits);
+         *a1 = HUD_PlayerJoined(rec);
+         Player_InitRecord(rec.raw());
+     }
+--- a/recomp/game/c/0103FE.c
++++ b/recomp/game/c/0103FE.c
+@@ -18,9 +18,10 @@
+     rec.v = self->player;
+     *a0 = rec.raw();
+     uint16_t health = rec->health;
+-    *ccr = dk::Flags::compare(health, 0x20, 2);
++    const uint16_t cost = OPT_PLAYER_DAMAGE(0x20);
++    *ccr = dk::Flags::compare(health, cost, 2);
+     ccr->x = ccr->c;   /* subi sets X as C */
+-    rec->health = (uint16_t)(health - 0x20);
++    rec->health = (uint16_t)(health - cost);
+     if (!ccr->z && ccr->n == ccr->v)   /* bgt: health left */
+         return;
+     *d0 = (*d0 & 0xFFFF0000u) | 1;
+@@ -70,7 +71,7 @@
+     PTR(PlayerRec) rec;
+     rec.v = self->player;
+     *a1 = rec.raw();
+-    uint16_t damage = box->damage;
++    uint16_t damage = OPT_PLAYER_DAMAGE(box->damage);
+     *d2 = damage;
+     box->damage = 0;
+     rec->health = (uint16_t)(rec->health - damage);
+--- a/recomp/game/c/011038.c
++++ b/recomp/game/c/011038.c
+@@ -10,7 +10,7 @@
+ uint32_t Player_NewGameSetup(void)
+ {
+     g_UnkGame_F634 = g_UnkStart_F610;
+-    g_Credits = g_StartCredits;
++    g_Credits = OPT_START_CREDITS(g_StartCredits);
+     g_EnemyEnergyScale = g_StartEnemyScale;
+     g_BossEnergyScale = g_StartBossScale;
+     dk::jump(at_Player_InitRecords);
+--- a/recomp/game/c/0117C8.c
++++ b/recomp/game/c/0117C8.c
 @@ -1,4 +1,7 @@
  #include "game.h"
 +#ifdef BR_XBOX360
@@ -20,8 +66,18 @@
      uint16_t credits = g_Credits;
      if (credits >= 99)
          credits = 99;
---- a/recomp/game/include/dk_mem.h	2026-12-24 13:05:17.960523939 -0300
-+++ b/recomp/game/include/dk_mem.h	2026-12-24 13:05:32.892525451 -0300
+--- a/recomp/game/c/0491FC.c
++++ b/recomp/game/c/0491FC.c
+@@ -13,6 +13,6 @@
+ void Continue_UseCredit(uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3, uint32_t d4, uint32_t d5, uint32_t d6,
+                         uint32_t d7, uint32_t a1, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6)
+ {
+-    g_Credits -= 1;
++    g_Credits = OPT_SPEND_CREDIT(g_Credits);
+     dk::jump_script(at_VM2_Enter, Scr2_049204);
+ }
+--- a/recomp/game/include/dk_mem.h
++++ b/recomp/game/include/dk_mem.h
 @@ -135,6 +135,29 @@
      static constexpr uint8_t TAG = sizeof(T) > 1 ? (uint8_t)(sizeof(T) << 4) : 0;
      uint8_t b[sizeof(T)];
@@ -60,8 +116,34 @@
      mem() = default;
      mem(const mem &o) { set(o.get()); }
      mem &operator=(const mem &o) { set(o.get()); return *this; }
---- a/recomp/game/runtime/arena.cpp	2026-12-24 13:05:18.720523905 -0300
-+++ b/recomp/game/runtime/arena.cpp	2026-12-24 13:05:33.560525690 -0300
+--- a/recomp/game/include/dk_opts.h
++++ b/recomp/game/include/dk_opts.h
+@@ -27,6 +27,13 @@
+ #define OPT_WEAPON_LOSS(v)       (opt_weapon_loss() == 2 ? (uint16_t)(v) \
+                                   : opt_weapon_loss() == 1 ? (uint16_t)((v) ? (v) - 1 : 0) \
+                                   : (uint16_t)((uint16_t)(v) >> 1))
++/* the Xbox 360 port's difficulty: the damage a player takes, in percent (100 = the cartridge's; rounded up, so a hit
++   never costs nothing but at 0), and the credits of a new game (0 = the cartridge's, 1-9, -1 = never spent) */
++extern "C" int opt_damage(void);
++extern "C" int opt_credits(void);
++#define OPT_PLAYER_DAMAGE(v)     ((uint16_t)(opt_damage() == 100 ? (v) : ((uint32_t)(uint16_t)(v) * (uint32_t)opt_damage() + 99u) / 100u))
++#define OPT_START_CREDITS(v)     (opt_credits() < 0 ? (uint16_t)9 : opt_credits() ? (uint16_t)opt_credits() : (uint16_t)(v))
++#define OPT_SPEND_CREDIT(n)      (opt_credits() < 0 ? (uint16_t)(n) : (uint16_t)((n) - 1))
+ /* high_fps (platform/native/present.cpp hf_spr_piece): the next sprite adds are one piece's, named by
+    its frame slot, so the frames in between pair it with itself and not with whichever piece of the
+    same object took its place in the depth order; HF_PIECE(0) after them. Presentation only. */
+@@ -37,6 +44,9 @@
+ #define OPT_START_WEAPON_LVL(v)  ((uint16_t)(v))
+ #define OPT_START_SECTION(v)     ((uint16_t)(v))
+ #define OPT_START_LIVES(v)       ((uint16_t)(v))
++#define OPT_PLAYER_DAMAGE(v)     ((uint16_t)(v))
++#define OPT_START_CREDITS(v)     ((uint16_t)(v))
++#define OPT_SPEND_CREDIT(n)      ((uint16_t)((n) - 1))
+ #define OPT_LOSE_LIFE(n)         ((uint16_t)((n) - 1))
+ #define OPT_WEAPON_LOSS(v)       ((uint16_t)((uint16_t)(v) >> 1))
+ #endif
+--- a/recomp/game/runtime/arena.cpp
++++ b/recomp/game/runtime/arena.cpp
 @@ -36,9 +36,14 @@
  #include <stdlib.h>
  #include <string.h>
@@ -147,8 +229,8 @@
      static const uint64_t PLAIN = 0, WORDS = 0x2120212021202120ull, LONGS = 0x4342414043424140ull;
      for (uint32_t off = 0; off < 0x10000u; off += 8) {
          uint64_t t, v;
---- a/recomp/platform/native/crc32_fast.h	2026-12-24 13:05:10.784529527 -0300
-+++ b/recomp/platform/native/crc32_fast.h	2026-12-24 13:05:26.168523263 -0300
+--- a/recomp/platform/native/crc32_fast.h
++++ b/recomp/platform/native/crc32_fast.h
 @@ -7,7 +7,9 @@
  #include <string.h>
  
@@ -171,8 +253,8 @@
          lo ^= c;
          c = t[7][lo & 0xFFu] ^ t[6][(lo >> 8) & 0xFFu] ^ t[5][(lo >> 16) & 0xFFu] ^ t[4][lo >> 24]
            ^ t[3][hi & 0xFFu] ^ t[2][(hi >> 8) & 0xFFu] ^ t[1][(hi >> 16) & 0xFFu] ^ t[0][hi >> 24];
---- a/recomp/platform/native/machine.cpp	2026-12-24 13:05:10.680529688 -0300
-+++ b/recomp/platform/native/machine.cpp	2026-12-24 13:05:26.056523272 -0300
+--- a/recomp/platform/native/machine.cpp
++++ b/recomp/platform/native/machine.cpp
 @@ -63,8 +63,13 @@
  #include "sound2.h"
  #include "widescreen.h"
@@ -195,7 +277,7 @@
  #define FB_STRIDE 512
  #define FB_HEIGHT 480
  static uint32_t s_fb[FB_STRIDE * FB_HEIGHT];
-@@ -146,27 +152,242 @@
+@@ -146,27 +152,250 @@
  {
      (void)u;
      if (idx >= GVDP_CRAM_ENTRIES) return;
@@ -227,6 +309,7 @@
 +    uint32_t vlog_end;
 +    const uint32_t *pal;
 +    int row;
++    int black;                 /* every colour black: its margins may wait (below) */
 +};
 +static RJob s_rj[RJ_N] __attribute__((aligned(128)));
 +static uint32_t s_rpal[RP_N][GVDP_OUTPUT_PALETTE_SIZE] __attribute__((aligned(128)));
@@ -293,7 +376,16 @@
 +                take_line(&s_avdp, &s_ra_v, j);
 +                const GVDPSpriteLayer layer = { j.ln.line, j.ln.total, j.ln.offset, j.ln.idx, j.ln.op, j.ln.hi };
 +                if (j.ws.street) ws_street_run(&s_avdp, &layer, &j.ws);
-+                if (j.ws.on) ws_raster_run(&s_avdp, &layer, &j.ws);
++                /* A perspective scene's first frames find every row's geometry, 17-21 ms on the console, and the
++                   game draws one of them black, before the fade begins. So the black one spends 5.8 ms on it at most,
++                   and the next finds the rows left: about half the work in each. */
++                static uint64_t spent;
++                if (j.row == 0) spent = 0;
++                if (j.ws.on && !(j.black && spent > 289275u)) {
++                    const uint64_t t = prof_tb();
++                    ws_raster_run(&s_avdp, &layer, &j.ws);
++                    spent += prof_tb() - t;
++                }
 +            }
 +            __atomic_store_n(&s_ra_r, r + 1, __ATOMIC_RELEASE);
 +        }
@@ -422,9 +514,7 @@
 +            s_rpal_at = (s_rpal_at + 1) % RP_N;
 +            memcpy(s_rpal[s_rpal_at], s_cram_argb, sizeof s_rpal[0]);
 +        }
-+        /* A perspective scene's first frame finds every row's geometry, 17-21 ms on the console. The game draws it
-+           twice before the fade begins: half the lines in each, the same black picture. */
-+        if (black && s_rparA && ((row ^ (int)s.frame_no) & 1)) j->ws.on = 0;
++        j->black = black;
 +        if (g_gvdp_vlog.full) { render_drain(); vram_resync(); }   /* more writes than the log holds: from scratch */
 +        memcpy(j->reg, v->reg, sizeof j->reg);
 +        memcpy(j->vsram, v->vsram, sizeof j->vsram);
@@ -446,7 +536,7 @@
  }
  
  extern "C" const uint32_t *nm_palette(void) { return s_cram_argb; }   /* present.cpp's capture */
-@@ -176,6 +397,11 @@
+@@ -176,6 +405,11 @@
      *stride = FB_STRIDE;
      *w = gvdp_active_width(V);
      *h = gvdp_output_height(V);
@@ -458,7 +548,7 @@
      return s_fb;
  }
  
-@@ -198,6 +424,7 @@
+@@ -198,6 +432,7 @@
  
  static void fm_update(uint32_t t)
  {
@@ -466,7 +556,7 @@
      if (t <= s.fm_count) return;
      uint32_t n = (t - s.fm_count + FM_SAMPLE - 1) / FM_SAMPLE;
      for (uint32_t i = 0; i < n; i++) {
-@@ -343,6 +570,7 @@
+@@ -343,6 +578,7 @@
     an EI shadow), then one instruction runs (the reference's order). */
  static void z80_step(uint32_t *zclk, uint32_t target)
  {
@@ -474,7 +564,7 @@
      z80 *z = &g_machine.z80;
      while (*zclk < target) {
          s_zstamp = s.stamp_base + *zclk;
-@@ -439,6 +667,8 @@
+@@ -439,6 +675,8 @@
  
  static void dma_68k(uint32_t words)
  {
@@ -483,7 +573,7 @@
      uint32_t source = ((uint32_t)REG(23) << 17) | (s.dma_src << 1);
      do {
          uint16_t data;
-@@ -454,6 +684,7 @@
+@@ -454,6 +692,7 @@
          vdp_bus_w(data);
      } while (--words);
      s.dma_src = (source >> 1) & 0xFFFFu;
@@ -491,7 +581,7 @@
  }
  
  static void dma_copy(uint32_t bytes)
-@@ -876,23 +1107,31 @@
+@@ -876,23 +1115,31 @@
      int h = (REG(1) & 0x04) ? ((REG(1) & 0x08) ? 240 : 224) : 192;
      int counter = REG(10);
      const int hf = s_render && g_opt.high_fps;          /* phase 6 R3: present.cpp's capture */
@@ -528,7 +618,7 @@
  }
  
  /* Phase 6 (R10, R12): the VDP model's counters for one drawn frame into the enhance counters
-@@ -940,6 +1179,7 @@
+@@ -940,6 +1187,7 @@
     display with its raster. The interrupted PC is 0 (a C wait has none; the RTE returns there). */
  extern "C" void nm_wait_vint(void)
  {
@@ -536,7 +626,7 @@
      s_progress = s_progress + 1;
      if (s.vints) {
          if (s_play) {
-@@ -1100,14 +1340,26 @@
+@@ -1100,14 +1348,26 @@
  
  /* A game function entered: at depth 0, DK_SYNC_PC is the sync point (its row, then the runner
     frame ends: the fiber parks until the host runs the next). */
@@ -563,7 +653,7 @@
      /* the watchdog's control (NOTES "The native watchdog"): BR_PLANT_HANG=S spins the game thread
         for ever at sync point S, with no V-int and no sync point, as a game stuck on a RAM flag */
      static long long plant = -2;
-@@ -1119,7 +1371,9 @@
+@@ -1119,7 +1379,9 @@
          for (;;) *(volatile uint32_t *)&s.last_entry = addr;
      s.vints = 0;   /* a new sync interval: its first V-int reads the runner frame's pads */
      s_extra = 0;
@@ -573,7 +663,7 @@
      s.fs_reads = 0;
  }
  
-@@ -1142,9 +1396,11 @@
+@@ -1142,9 +1404,11 @@
     re-based clock (audio stamped one frame on). */
  static void z80_frame(void)
  {
@@ -585,7 +675,7 @@
      for (int i = 0; i < 262; i++) input_refresh();
      if (s.zstate == 1) {
          z80_irq(1);
-@@ -1162,16 +1418,27 @@
+@@ -1162,16 +1426,27 @@
      }
      s.zclk -= F;
      s.stamp_base = F;
@@ -613,7 +703,7 @@
  }
  
  extern "C" int nm_extra_frame(void) { return s_extra; }
-@@ -1334,6 +1601,9 @@
+@@ -1334,6 +1609,9 @@
     out of the loads is caught by tools/rewindcheck.py (BR_REWIND_SKIP). */
  
  extern "C" uint64_t nm_frame_no(void) { return s.frame_no; }
@@ -623,7 +713,7 @@
  
  static size_t fiber_save(uint8_t *dst, size_t cap)
  {
-@@ -1424,8 +1694,21 @@
+@@ -1424,8 +1702,21 @@
      return 1;
  }
  
@@ -645,8 +735,19 @@
  
  static void machine_after_load(void)
  {
---- a/recomp/platform/native/raster_fits.h	1969-12-31 21:00:00.000000000 -0300
-+++ b/recomp/platform/native/raster_fits.h	2026-12-24 13:05:26.060523273 -0300
+--- a/recomp/platform/native/options.cpp
++++ b/recomp/platform/native/options.cpp
+@@ -247,6 +247,8 @@
+ extern "C" int opt_weapon_level(void) { return g_opt.weapon_level; }
+ extern "C" int opt_start_section(void) { return g_opt.start_section; }
+ extern "C" int opt_lives(void) { return g_opt.lives; }
++extern "C" int opt_damage(void) { return 100; }   /* the Xbox 360 port's */
++extern "C" int opt_credits(void) { return 0; }
+ extern "C" int opt_weapon_loss(void) { return g_opt.weapon_loss; }
+ 
+ static std::string json_str(const std::string &s)
+--- a/recomp/platform/native/raster_fits.h
++++ b/recomp/platform/native/raster_fits.h
 @@ -0,0 +1,1889 @@
 +/* gerado por tools/fits/make_fits.py: 1886 linhas */
 +static const RasterFitRec k_raster_fits[] = {
@@ -2537,8 +2638,8 @@
 +    { 0xFFB3C7BB6FCA121Eull, 512, 50, 0 },
 +    { 0xFFD6E178C4F22179ull, 70, 50, 0 },
 +};
---- a/recomp/platform/native/sound2.cpp	2026-12-24 13:05:10.232529766 -0300
-+++ b/recomp/platform/native/sound2.cpp	2026-12-24 13:05:25.584523313 -0300
+--- a/recomp/platform/native/sound2.cpp
++++ b/recomp/platform/native/sound2.cpp
 @@ -77,7 +77,8 @@
      ymfm::ym3438 *chip = nullptr;
      uint32_t accum = 0;
@@ -2673,8 +2774,8 @@
  
  extern "C" void snd_headless_frame(void)
  {
---- a/recomp/platform/native/sound2.h	2026-12-24 13:05:10.724529620 -0300
-+++ b/recomp/platform/native/sound2.h	2026-12-24 13:05:26.104523269 -0300
+--- a/recomp/platform/native/sound2.h
++++ b/recomp/platform/native/sound2.h
 @@ -61,7 +61,11 @@
  
  /* ---- called by the host (host_sdl.cpp) and the runner ---- */
@@ -2688,8 +2789,8 @@
  void    snd_headless_frame(void);                                /* headless: rendered when asked, else dropped */
  int     snd_counters_json(char *buf, int cap);                   /* the counters line's "audio" object */
  void    snd_fx_in_flight(uint64_t *n, uint64_t *age);            /* effects sent, not started yet; the oldest's age (frames) */
---- a/recomp/platform/native/widescreen.cpp	2026-12-24 13:05:10.736529601 -0300
-+++ b/recomp/platform/native/widescreen.cpp	2026-12-24 13:05:26.112523267 -0300
+--- a/recomp/platform/native/widescreen.cpp
++++ b/recomp/platform/native/widescreen.cpp
 @@ -557,17 +557,18 @@
     whether a high-priority plane pixel is there (shadow/highlight: none = shadowed) */
  struct StreetPx { int idx, hi_present, fold; PlanePx b_engine; };
@@ -3005,7 +3106,7 @@
      }
      return bp;
  }
-@@ -865,72 +1018,153 @@
+@@ -865,72 +1018,166 @@
      int L, R;                     /* the span, unwrapped (as found around the line's X0) */
      double P;                     /* 0: too short to fit, nothing continued */
      int seam;                     /* [0, w): a row with art all round whose period breaks at the plane's wrap */
@@ -3060,7 +3161,20 @@
 +    double votes[128];
 +    uint64_t seen[2] = { 0, 0 };
 +    const double bound = (R - L) + abs(X - L) + abs(X - R) + 8;
-+    for (int k = 0; k < st.n && !(st.t[k] > bound); k++) {
++    if (X < L || X >= R) {
++        /* outside the span only one side can land in it, and only for shifts in [near, far]; they grow with k. The
++           same votes in the same order as the loop below */
++        const int sg = X < L ? 1 : -1, near = X < L ? L - X : X - R + 1, far = X < L ? R - 1 - X : X - L;
++        int k = 0;
++        while (k < st.n && st.sh[k] < near) k++;
++        for (; k < st.n && st.sh[k] <= far; k++) {
++            const uint8_t px = row[(X + sg * st.sh[k]) & (w - 1)];
++            const unsigned i = (px & 0x3Fu) * 2 + (px >> 6 & 1);
++            const uint64_t bit = 1ull << (i & 63);
++            if (seen[i >> 6] & bit) votes[i] += st.wt[k];
++            else { seen[i >> 6] |= bit; votes[i] = st.wt[k]; }
++        }
++    } else for (int k = 0; k < st.n && !(st.t[k] > bound); k++) {
 +        const int sh = st.sh[k];
          for (int sg = 1; sg >= -1; sg -= 2) {
              int src = X + sg * sh;
@@ -3191,7 +3305,7 @@
      /* the whole row (art all round, raster_line_row): does its period carry across the wrap? The row's
         own pixels either side of plane x 0 against what its period predicts there. A seam only in a row
         its period predicts inside: the same prediction at four places away from the wrap (the other
-@@ -939,14 +1173,16 @@
+@@ -939,14 +1186,16 @@
         game's own art, left as drawn (v1.7 continued the lab's and drew a dark block at its left edge) */
      if (L == 0 && R == g.w && m->P > 0) {
          int off = 0, in = 0, n_in = 0;
@@ -3211,7 +3325,7 @@
              }
          /* the wrap over a quarter unequal, inside under an eighth */
          m->seam = off * 4 > 2 * RASTER_SEAM_PROBE && in * 8 < n_in;
-@@ -955,11 +1191,26 @@
+@@ -955,11 +1204,26 @@
                      2 * RASTER_SEAM_PROBE, in, n_in, m->seam ? "seam" : "no");
      }
      s_raster_fits++;
@@ -3239,7 +3353,7 @@
  /* one line's view of a row: whether the wide view continues it there, and where */
  struct RasterLine { int Y, on, v0, L, R; const RasterModel *m; };   /* m: the fit (scenes continued only) */
  
-@@ -984,8 +1235,13 @@
+@@ -984,8 +1248,13 @@
      while (v0 + 160 >= R + g.w / 2) v0 -= g.w;
      /* the 4:3 view: x 0-319, but for x 0-15 where the game covers them (Spr_MaskLeftColumn, g_SceneFixedSpr:
         the spotted room, whose picture starts under the cover at its left end) */
@@ -3254,7 +3368,7 @@
      rl.on = 1;
      rl.v0 = v0;
      rl.L = L;
-@@ -1004,13 +1260,13 @@
+@@ -1004,13 +1273,13 @@
      if (Xu < rl.m->L) {
          int j = rl.m->L - 1 - Xu;
          if (j >= RASTER_REACH) return 0;
@@ -3270,7 +3384,7 @@
          return 1;
      }
      return 0;
-@@ -1039,6 +1295,11 @@
+@@ -1039,6 +1308,11 @@
      int mode, fit, line, x0, x1, hs[2], X0[2], n[2];   /* fit: the scene is continued (its rows fitted) */
      RasterGeom g[2];
      RasterLine rows[2][8];
@@ -3282,7 +3396,7 @@
  };
  
  /* the V-scroll screen x is drawn with (2-cell columns: the margins' fills, else the clamp) */
-@@ -1051,8 +1312,8 @@
+@@ -1051,8 +1325,8 @@
          return vscroll_at(p, plane, x) & 0x3FF;
      }
      const uint16_t *vs = lv.mode == RV_LINES ? s_line_vsram[lv.line] : v->vsram;
@@ -3293,7 +3407,7 @@
      int col = x >= 0 ? (x >> 4) : -((15 - x) >> 4);
      if (col >= 0 && col < 20) return vs[col * 2 + plane] & 0x3FF;
      int k = col - GVDP_WS_VCOL_FIRST;
-@@ -1064,6 +1325,8 @@
+@@ -1064,6 +1338,8 @@
  {
      lv.v = v;
      lv.mode = mode;
@@ -3302,7 +3416,7 @@
      lv.fit = mode != RV_LINES || raster_scene();
      lv.line = line;
      lv.x0 = x0;
-@@ -1074,6 +1337,7 @@
+@@ -1074,6 +1350,7 @@
          lv.X0[p] = (160 - lv.hs[p]) & (lv.g[p].w - 1);
          lv.n[p] = 0;
      }
@@ -3310,7 +3424,7 @@
  }
  
  static const RasterLine &rlv_row(RasterLineView &lv, int p, int Y)
-@@ -1081,7 +1345,9 @@
+@@ -1081,7 +1358,9 @@
      for (int i = 0; i < lv.n[p]; i++)
          if (lv.rows[p][i].Y == Y) return lv.rows[p][i];
      int i = lv.n[p] < 8 ? lv.n[p]++ : 7;
@@ -3320,7 +3434,7 @@
      return lv.rows[p][i];
  }
  
-@@ -1091,6 +1357,21 @@
+@@ -1091,6 +1370,21 @@
  {
      uint8_t px[2];
      int sub = 0;
@@ -3342,7 +3456,7 @@
      for (int p = 0; p < 2; p++) {
          const RasterGeom &g = lv.g[p];
          int Y = (lv.line + raster_vs(lv, p, x)) & (g.h - 1);
-@@ -1109,38 +1390,146 @@
+@@ -1109,38 +1403,146 @@
      return sub;
  }
  
@@ -3503,7 +3617,7 @@
  }
  
  /* Plane B's word at screen (x, y) as the wide view shows it (pixel_drawn, check_whole) */
-@@ -1162,8 +1551,7 @@
+@@ -1162,8 +1564,7 @@
              lv_line = y;
              lv_pass = s_rt_pass;
          }
@@ -3513,7 +3627,7 @@
      }
      return cell_at(p, 0, x, y) != 0x05FC || cell_at(p, 1, x, y) != 0x05FC;
  }
-@@ -1258,7 +1646,79 @@
+@@ -1258,7 +1659,79 @@
  static void content_bars(const Planes &p, int m, int *bar_l, int *bar_r)
  {
      *bar_l = *bar_r = 0;
@@ -3593,7 +3707,7 @@
      for (int y = 0; y < 224; y++) {
          if (pixel_drawn(p, 0, y))
              for (int x = -1; x >= -m + *bar_l; x--)
-@@ -2756,8 +3216,15 @@
+@@ -2756,8 +3229,15 @@
      g_enh.ws.balloon_cells_hidden += (uint64_t)blanked;
  }
  
@@ -3609,7 +3723,7 @@
      ws_draw_follow_option();   /* the margins' draws: the option as it is now (auto, F10), not at power-on */
      screen_now();
      g_ws_view.gameplay = is_gameplay();
-@@ -2782,7 +3249,7 @@
+@@ -2782,7 +3262,7 @@
          return;
      }
      g_enh.ws.active = 1;
@@ -3618,7 +3732,7 @@
      journal_begin();
      g_ws_window = 1;
      s_renderer_wide = 1;
-@@ -2873,10 +3340,19 @@
+@@ -2873,10 +3353,19 @@
  }
  
  /* After it: the bars, the measurements on gameplay frames, then VRAM as the game left it. */
@@ -3639,7 +3753,7 @@
      if (g_opt.widescreen) {
          int stride, w, h;
          uint32_t *fb = (uint32_t *)nm_framebuffer(&stride, &w, &h);
-@@ -2884,8 +3360,8 @@
+@@ -2884,8 +3373,8 @@
          if (checked) hud_bars_before(g_ws_view.margin, fb, stride, w, h);
          ws_bars_paint(&g_ws_bars, fb, stride, w, h);   /* the bars: black past the map's ends (R16), the HUD over them */
          bool hud_hidden = checked && hud_bars_after(fb, stride, w);
@@ -3650,7 +3764,7 @@
              g_enh.ws.gameplay_frames++;
              int m = g_ws_view.margin;
              if (m) {
-@@ -2901,8 +3377,10 @@
+@@ -2901,8 +3390,10 @@
              }
              check_sprites(m, hud_hidden);
          }
@@ -3663,7 +3777,7 @@
      }
      g_ws_window = 0;
      unshift_vram();
-@@ -2965,6 +3443,9 @@
+@@ -2965,6 +3456,9 @@
             replay, and with --no-render (the user's crash report, 2026-11-30: no-render parted from
             render at sync 1915, a left bar of 7-38 px where the drawn frames showed the street). A
             fresh sign memory too: whether a margin pixel is drawn never depends on a sign's state. */
@@ -3673,8 +3787,8 @@
          Street keep_st = s_st;
          StreetSaved mem = {};
          street_now(p, WS_MARGIN, &mem);
---- a/recomp/platform/native/widescreen.h	2026-12-24 13:05:10.288529763 -0300
-+++ b/recomp/platform/native/widescreen.h	2026-12-24 13:05:25.644523308 -0300
+--- a/recomp/platform/native/widescreen.h
++++ b/recomp/platform/native/widescreen.h
 @@ -71,6 +71,18 @@
  /* ... then the raster scenes' rows continued past the game's art (R38, widescreen.cpp "the raster
     scenes' rows continued") */
@@ -3694,8 +3808,8 @@
  
  /* The margin columns of 2-cell V-scroll, through the view (the engine's gvdp_*_ws_vscroll_column*,
     recorded: the raster view draws with what the engine draws) */
---- a/recomp/platform/native/ws_draw.cpp	2026-12-24 13:05:10.248529765 -0300
-+++ b/recomp/platform/native/ws_draw.cpp	2026-12-24 13:05:25.596523312 -0300
+--- a/recomp/platform/native/ws_draw.cpp
++++ b/recomp/platform/native/ws_draw.cpp
 @@ -286,9 +286,16 @@
  static void draw_line(void *user, const GVDP *v, const GVDPSpriteLayer *layer)
  {

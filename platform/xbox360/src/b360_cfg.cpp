@@ -64,6 +64,9 @@ void cfg_defaults(void)
     g_cfg.weapon_level = 0;
     g_cfg.lives = 0;
     g_cfg.weapon_loss = 0;
+    g_cfg.damage = 100;
+    g_cfg.credits = 0;
+    g_cfg.flashes = 0;
     g_cfg.start_stage = 0;
     /* A, B, C, Start, X, Y, Z, Mode  ->  0 A,1 B,2 X,3 Y,4 LB,5 RB,6 LT,7 RT,8 Start,9 Back,10 nada */
     const int m[8] = { 2, 0, 1, 8, 3, 4, 5, 6 };
@@ -109,6 +112,9 @@ static Key keys[] = {
     { "weapon_level", &g_cfg.weapon_level, 0, 6 },
     { "lives", &g_cfg.lives, -1, 99 },
     { "weapon_loss", &g_cfg.weapon_loss, 0, 2 },
+    { "damage", &g_cfg.damage, 0, 200 },
+    { "credits", &g_cfg.credits, -1, 9 },
+    { "reduce_flashes", &g_cfg.flashes, 0, 2 },
     { "start_stage", &g_cfg.start_stage, 0, 22 },
     { "deadzone", &g_cfg.deadzone, 0, 50 },
     { "six_button", &g_cfg.six_button, 0, 1 },

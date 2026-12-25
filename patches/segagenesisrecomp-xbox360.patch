@@ -1,5 +1,5 @@
---- a/runner/audio/event_queue.c	2026-12-24 13:05:41.432531275 -0300
-+++ b/runner/audio/event_queue.c	2026-12-24 13:05:42.852531809 -0300
+--- a/runner/audio/event_queue.c
++++ b/runner/audio/event_queue.c
 @@ -121,8 +121,10 @@
  }
  #endif /* GENESIS_COSIM */
@@ -11,8 +11,8 @@
  #ifdef GENESIS_COSIM
      hist_record(cycle_stamp, port, value);
  #endif
---- a/runner/video/genesis_vdp.c	2026-12-24 13:05:40.328530428 -0300
-+++ b/runner/video/genesis_vdp.c	2026-12-24 13:05:41.784531546 -0300
+--- a/runner/video/genesis_vdp.c
++++ b/runner/video/genesis_vdp.c
 @@ -168,6 +168,10 @@
   * at a 512-byte boundary in H32 (Genesis Plus GX sat_base_mask / sat_addr_mask). */
  void gvdp_sat_byte(GVDP *v, uint16_t addr, uint8_t b)
@@ -327,8 +327,8 @@
 +    gvdp_prepare_line(v, line, &s_own_line);
 +    return gvdp_compose_line(v, &s_own_line, out);
 +}
---- a/runner/video/genesis_vdp.h	2026-12-24 13:05:40.292530401 -0300
-+++ b/runner/video/genesis_vdp.h	2026-12-24 13:05:41.748531517 -0300
+--- a/runner/video/genesis_vdp.h
++++ b/runner/video/genesis_vdp.h
 @@ -331,6 +331,23 @@
   * for shadow/highlight offsets). `out` must hold at least gvdp_screen_width()
   * entries. Returns the number of pixels written. */

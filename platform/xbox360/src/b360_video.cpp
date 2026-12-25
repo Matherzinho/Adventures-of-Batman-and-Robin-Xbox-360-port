@@ -29,9 +29,10 @@ enum {
 typedef struct {
     uint32_t pixels[TEX_W * TEX_H];
     int width, height;
+    float gain;          /* reduzir claroes: quanto da luz deste quadro passa */
 } FrameSlot;
 
-static FrameSlot slots[3];
+static FrameSlot slots[3];   /* (gain 0 = preto ate o primeiro quadro) */
 static volatile int mid_slot = 1;       /* bit 2: tem quadro novo; bits 0-1: indice */
 static int write_slot = 0;
 static int read_slot = 2;
@@ -131,6 +132,30 @@ void video_close(void)
     xsdk_gpu_close();
 }
 
+/* Reduzir claroes: a luz media de cada quadro so pode passar um pouco da que a tela vinha mostrando; o que passa disso
+ * escurece por igual. A referencia sobe devagar (uma cena clara chega ao normal em 2 a 4 s) e um pisca-pisca nunca a
+ * leva junto, porque os quadros escuros a puxam de volta. */
+static float flash_gain(const FrameSlot *s)
+{
+    static float env = 0.3f;
+    static int was;
+    const int mode = g_cfg.flashes;
+    if (!mode) { was = 0; return 1.0f; }
+    uint32_t sum = 0, n = 0;
+    for (int y = 2; y < s->height; y += 4) {
+        const uint32_t *p = &s->pixels[y * TEX_W];
+        for (int x = (y >> 2) & 3; x < s->width; x += 4, n++) sum += 2 * (p[x] >> 16 & 255) + 4 * (p[x] >> 8 & 255) + (p[x] & 255);
+    }
+    const float cur = n ? (float)sum / (1785.0f * (float)n) : 0.0f;
+    if (!was) { was = 1; env = cur; }
+    /* numeros medidos com a luz gravada das fases: 7 claroes brancos num segundo caem para 1 nos dois modos */
+    const float lim = mode == 2 ? env * 1.04f + 0.02f : env * 1.06f + 0.04f;
+    const float gain = cur > lim ? lim / cur : 1.0f;
+    const float out = cur * gain;
+    env += (out - env) * (mode == 2 ? (out > env ? 0.12f : 0.30f) : 0.08f);
+    return gain;
+}
+
 /* entrega de quadros: triplo buffer sem trava */
 void video_submit(const uint32_t *argb, int stride, int width, int height)
 {
@@ -141,6 +166,7 @@ void video_submit(const uint32_t *argb, int stride, int width, int height)
         memcpy(&s->pixels[y * TEX_W], &argb[y * stride], (size_t)width * 4);
     s->width = width;
     s->height = height;
+    s->gain = flash_gain(s);
     int old = __atomic_exchange_n(&mid_slot, write_slot | 4, __ATOMIC_ACQ_REL);
     write_slot = old & 3;
     __atomic_add_fetch(&submitted, 1, __ATOMIC_RELAXED);
@@ -215,19 +241,67 @@ static void save_capture(void)
     fclose(f);
 }
 
+uint32_t g_same_frame;   /* apresentacoes sem quadro novo do jogo */
+uint32_t video_missed(void)   /* vblanks em que a imagem de antes ficou mais um */
+{
+    if (!is_open || offscreen) return 0;
+    XsdkPresentStats st;
+    xsdk_present_stats(&st);
+    return st.missed;
+}
 float g_rect_w = 1280, g_rect_h = 720;
 
-void video_present(void)
+/* O quadro que passou um pouco do vblank ainda cabe neste: o desenho leva poucos ms, entao espera-se por ele em vez de
+   repetir a imagem (e jogar fora uma das duas seguintes). */
+enum { LATE_US = 6000 };
+static uint32_t s_address;
+static int s_drawing;
+uint32_t g_late_max_us;
+
+static uint64_t clock_us(void)
 {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+void video_begin(void)
+{
+    s_drawing = 0;
     if (!is_open || (offscreen && !capture_pending)) {
         struct timespec ts = { 0, 16666667 };
         nanosleep(&ts, NULL);
         take_new_frame();
         return;
     }
-
+    if (offscreen) {
+        s_address = xsdk_gpu_address(offscreen_mem);
+    } else {
+        NTSTATUS status = xsdk_present_begin(&s_address, BEGIN_TIMEOUT_MS);
+        if (!NT_SUCCESS(status)) {
+            xlog("video: xsdk_present_begin falhou: 0x%08X", (unsigned)status);
+            return;
+        }
+    }
+    s_drawing = 1;
     if (last_fence) xsdk_gpu_wait(last_fence, FENCE_TIMEOUT_MS);
-    take_new_frame();
+    if (take_new_frame()) return;
+    const uint64_t t0 = clock_us();
+    uint32_t us = 0;
+    while (core_working() && us < LATE_US) {
+        struct timespec ts = { 0, 200000 };
+        nanosleep(&ts, NULL);
+        us = (uint32_t)(clock_us() - t0);
+        if (us > g_late_max_us) g_late_max_us = us;
+        if (take_new_frame()) return;
+    }
+    if (!take_new_frame()) g_same_frame++;
+}
+
+void video_present(void)
+{
+    if (!s_drawing) return;
+    const uint32_t address = s_address;
     if (upload_needed) {
         upload_needed = 0;
         const FrameSlot *s = &slots[read_slot];
@@ -235,17 +309,6 @@ void video_present(void)
         shown_h = s->height ? s->height : 224;
         xsdk_texture_upload_rows(&texture, 0, 0, (uint32_t)shown_h, s->pixels, TEX_W * 4);
         xsdk_gpu_invalidate(texture.address, texture.size_bytes);
-    }
-
-    uint32_t address;
-    if (offscreen) {
-        address = xsdk_gpu_address(offscreen_mem);
-    } else {
-        NTSTATUS status = xsdk_present_begin(&address, BEGIN_TIMEOUT_MS);
-        if (!NT_SUCCESS(status)) {
-            xlog("video: xsdk_present_begin falhou: 0x%08X", (unsigned)status);
-            return;
-        }
     }
 
     /* geometria: altura util do jogo, proporcao e retangulo na tela */
@@ -294,7 +357,7 @@ void video_present(void)
         (float)shown_w, (float)eff_h, (float)TEX_W, (float)TEX_H,
         rect_w, rect_h, (float)crop, (float)fmode,
         (float)g_cfg.crt, g_cfg.scan_strength / 100.0f, g_cfg.crt ? g_cfg.curvature / 100.0f : 0.0f, g_cfg.bloom / 100.0f,
-        g_cfg.saturation / 100.0f, g_cfg.brightness / 100.0f, g_cfg.contrast / 100.0f, 0.0f,
+        g_cfg.saturation / 100.0f, g_cfg.brightness / 100.0f * slots[read_slot].gain, g_cfg.contrast / 100.0f, 0.0f,
     };
 
     xsdk_gpu_set_target(display_w, display_h);

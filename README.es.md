@@ -31,6 +31,9 @@ aporta los gráficos, el sonido y los niveles.
 - **Imagen.** Estilos listos (nítido, TV de tubo, recreativa, LCD y suave) o ajuste manual: filtros, píxel cuadrado, escala entera,
   scanlines, máscara, curvatura y colores.
 - **Sonido.** Volumen separado para la música y los efectos. La música tiene canales propios, y los efectos ya no cortan sus notas.
+- **Dificultad ajustable.** Daño recibido de 0 a 200% y número de fichas, hasta infinitas. Por defecto es el juego original.
+- **Reducir destellos.** Oscurece los destellos repentinos de toda la pantalla, para quien se molesta con las luces parpadeantes.
+  Los reduce, pero no los elimina: **no es protección médica**.
 - **Ajustes del juego.** Fase inicial, vidas (hasta infinitas), nivel del arma y qué le pasa cuando pierdes una vida.
 - **Controles.** Puedes reasignar cada botón, con vibración, repetición automática y dos jugadores. El juego se pausa si se desconecta
   un mando.
@@ -124,11 +127,10 @@ Todo se puede cambiar en la pestaña Controles. LT y RT pierden su atajo si usas
 
 El port se puede jugar y sigue en desarrollo.
 
-- **Rendimiento:** la meta son 60 fps constantes. De los 23 puntos de inicio, 19 se midieron en una Xbox 360 durante un minuto y se
-  mantuvieron a 60 fps durante el juego. Faltan los otros 4, las sesiones largas y dos jugadores. Tres fases en perspectiva tenían un
-  cuadro lento al entrar, con la pantalla en negro; la corrección todavía no se ha medido en la consola.
+- **Rendimiento:** la meta son 60 fps constantes. Los 23 puntos de inicio se midieron en una Xbox 360 durante cinco minutos cada uno, y
+  no se perdió ninguna imagen durante el juego. El cuadro más lento está en la entrada de la última fase: 17,8 ms, con un límite de
+  16,7 ms, sin repetir imagen en la TV. Las pantallas de carga mantienen la imagen unos cuadros. Con dos jugadores se midieron dos fases.
 - **Falta comprobar:** una partida completa, del principio a los créditos, en la consola.
-- **Planeado:** una opción para reducir los destellos, para personas sensibles a la luz, y dificultad ajustable.
 
 ### Cómo se comprobó la fidelidad
 
@@ -174,6 +176,14 @@ Para usar otras carpetas, define `B360` (trabajo) y `XSDK`. No hace falta la ROM
 | `patches/` | Los cambios en el port de PC y en el motor |
 | `tools/` | Generadores de la fuente y del arte del menú |
 | `LICENSES/` | Las licencias de todo lo que usa el port |
+
+## Carátulas
+
+| Carátula en portugués | Carátula en inglés | Carátula en español |
+|---|---|---|
+| ![](docs/capas/capa-pt.jpg) | ![](docs/capas/capa-en.jpg) | ![](docs/capas/capa-es.jpg) |
+
+Listas para imprimir. Haz clic para abrirlas en tamaño original.
 
 ## Créditos
 

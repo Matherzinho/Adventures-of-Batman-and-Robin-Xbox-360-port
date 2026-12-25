@@ -33,6 +33,7 @@ typedef struct Cfg {
     int brightness;         /* 50-150 */
     int contrast;           /* 50-150 */
     int show_fps;           /* 0/1 */
+    int flashes;            /* reduzir claroes: 0 nao, 1 suave, 2 forte */
     int menu_art;           /* 0/1: fundos ilustrados no menu */
     int borders;            /* 0/1: bordas ilustradas quando a imagem nao enche a tela */
     /* audio */
@@ -47,6 +48,8 @@ typedef struct Cfg {
     int weapon_level;       /* 0-6 */
     int lives;              /* 0 = original, -1 = infinitas, N */
     int weapon_loss;        /* 0 metade, 1 um, 2 mantem */
+    int damage;             /* dano recebido em %: 100 = original, 0 = nenhum */
+    int credits;            /* fichas: 0 = original (6), -1 = infinitas, 1-9 */
     int start_stage;        /* indice em k_stages */
     /* controle */
     int map[8];             /* botao do Xbox para A,B,C,Start,X,Y,Z,Mode (indices em xpad.cpp) */
@@ -68,6 +71,8 @@ void cfg_load(void);
 void cfg_save(void);
 void cfg_apply(void);        /* g_cfg -> g_opt, audio e video */
 
+extern uint32_t g_same_frame, g_late_max_us;
+uint32_t video_missed(void);
 extern float g_rect_w, g_rect_h;   /* a imagem do jogo na tela, centrada (b360_video.cpp) */
 unsigned core_section(void);
 
@@ -86,7 +91,11 @@ uint16_t pad_to_genesis(const XPad *p);   /* mascara GPAD_* do jogo */
 int  video_open(void);                    /* 0 = tela, 1 = offscreen (Xenia sem display) */
 void video_close(void);
 void video_submit(const uint32_t *argb, int stride, int w, int h);   /* thread do jogo */
-void video_present(void);                 /* thread principal: uma vez por vblank */
+/* thread principal, uma vez por vblank: video_begin espera a tela virar e pega o quadro que o jogo fez no vblank que
+   passou; dai le-se o controle, core_tick pede o proximo, e video_present desenha */
+void video_begin(void);
+void video_present(void);
+int core_working(void);
 uint32_t video_frames_presented(void);
 
 /* ---- menu ---- */
@@ -106,6 +115,10 @@ uint32_t core_frames(void);
 float core_fps(void);
 const char *core_status(void);
 int  core_failed(void);                   /* 0 ok, 1 sem ROM, 2 o jogo parou */
+#ifdef __cplusplus
+extern "C"
+#endif
+void log_sync(void);
 extern int g_diag;                        /* profile.txt presente: medicoes no log */
 int  core_ips_found(void);          /* batman_es.ips ao lado do jogo */
 int  core_rom_language(void);

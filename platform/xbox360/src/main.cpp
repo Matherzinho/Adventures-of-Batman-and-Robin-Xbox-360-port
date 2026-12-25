@@ -85,6 +85,8 @@ int main(void)
     unsigned beat = 0;
     for (;;) {
         XPad pads[4];
+        video_begin();
+        const uint64_t l0 = now_us();
         pad_poll(pads);
         if (assign_pads(pads)) menu_pad_lost();
         menu_update(pads);
@@ -120,8 +122,20 @@ int main(void)
             if (g && !by_guide && !menu_is_open()) { by_guide = 1; core_set_paused(1); }
             else if (!g && by_guide) { by_guide = 0; if (!menu_is_open()) core_set_paused(0); }
         }
-        video_present();
+        const uint64_t l1 = now_us();
         core_tick();
+        video_present();
+        if (g_diag) {
+            static uint32_t miss, same;
+            const uint32_t m = video_missed(), sm = g_same_frame;
+            const uint64_t l2 = now_us();
+            if ((m != miss || sm != same) && shown > 60)
+                xlog("tela: imagem %u: perdidos +%u, sem quadro novo +%u (entrada e menu %.1f ms, desenho %.1f ms, jogo no quadro %u) totais %u e %u, maior espera %u us",
+                     (unsigned)shown, (unsigned)(m - miss), (unsigned)(sm - same), (double)(l1 - l0) / 1000.0, (double)(l2 - l1) / 1000.0,
+                     (unsigned)core_frames(), (unsigned)m, (unsigned)sm, (unsigned)g_late_max_us);
+            miss = m;
+            same = sm;
+        }
         shown++;
         const uint64_t t = now_us();
         if (t - last_us >= 1000000u) {
@@ -131,10 +145,13 @@ int main(void)
             last_us = t;
             if (++beat % (g_diag ? 5u : 60u) == 0)   /* gravar no HD pode custar um quadro */
                 xlog("main: jogo %.1f fps  apresentados=%u quadros=%u  %s", fps, (unsigned)shown, (unsigned)f, core_status());
+            if (g_diag && beat % 5u == 0)
+                xlog("tela: total imagem %u: perdidos %u, sem quadro novo %u, maior espera %u us", (unsigned)shown, (unsigned)video_missed(), (unsigned)g_same_frame, (unsigned)g_late_max_us);
         }
     }
     core_set_paused(1);
     for (uint32_t i = 0; i < 4; i++) pad_rumble(i, 0, 0);
+    log_sync();
     save_wait();
     cfg_save();
     const int restart = menu_restart_requested();

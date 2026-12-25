@@ -32,6 +32,9 @@ the graphics, sound and levels.
 - **Picture.** Ready-made styles (crisp, tube TV, arcade, LCD and smooth) or manual settings: filters, square pixels, integer scaling,
   scanlines, mask, curvature and colours.
 - **Sound.** Separate volume for music and effects. The music has channels of its own, so effects no longer cut its notes.
+- **Adjustable difficulty.** Damage taken from 0 to 200% and the number of credits, up to infinite. The default is the original game.
+- **Reduce flashes.** Dims sudden full-screen flashes, for people bothered by flickering light. It lessens them but does not remove
+  them: **this is not medical protection**.
 - **Game settings.** Starting stage, lives (up to infinite), weapon level and what losing a life does to it.
 - **Controls.** Every button can be remapped, with rumble, autofire and two players. The game pauses if a controller disconnects.
 
@@ -124,11 +127,10 @@ Everything can be changed in the Controls tab. LT and RT lose their shortcuts if
 
 The port is playable and still in development.
 
-- **Performance:** the goal is a constant 60 fps. Of the 23 starting points, 19 were measured on an Xbox 360 for one minute and held
-  60 fps during play. The other 4, long sessions and two players are still to be measured. Three perspective stages had one slow frame on
-  entry, while the screen is black; the fix hasn't been measured on the console yet.
+- **Performance:** the goal is a constant 60 fps. All 23 starting points were measured on an Xbox 360 for five minutes each, and no
+  frame was dropped during play. The slowest one is at the entrance of the last stage: 17.8 ms against a 16.7 ms limit, without
+  repeating a picture on the TV. Loading screens hold the picture for a few frames. With two players, two stages were measured.
 - **Still to check:** a complete playthrough, from the start to the credits, on the console.
-- **Planned:** an option to reduce flashes, for people sensitive to light, and adjustable difficulty.
 
 ### How accuracy was checked
 
@@ -174,6 +176,14 @@ To use other folders, set `B360` (work) and `XSDK`. You don't need the ROM to bu
 | `patches/` | The changes to the PC port and the engine |
 | `tools/` | Generators for the menu's font and art |
 | `LICENSES/` | The licenses of everything the port uses |
+
+## Covers
+
+| Portuguese cover | English cover | Spanish cover |
+|---|---|---|
+| ![](docs/capas/capa-pt.jpg) | ![](docs/capas/capa-en.jpg) | ![](docs/capas/capa-es.jpg) |
+
+Ready to print. Click one to open it at full size.
 
 ## Credits
 

@@ -42,15 +42,64 @@ extern "C" uint64_t nm_render_wait_tb(void);
 extern "C" int g_b360_serial;
 static volatile int s_failed;
 
-/* ---------------------------------------------------------------- log */
+/* ---------------------------------------------------------------- log
+ * Cada linha e' uma gravacao no HD, e quem a pede espera: com o save usando o disco, a tela perdia quadros. Com o jogo
+ * andando as linhas vao para uma fila e outra thread grava. */
+enum { LOG_N = 64, LOG_W = 768 };
+static char s_lq[LOG_N][LOG_W];
+static uint32_t s_lh, s_lt;                /* proxima a gravar, proxima livre */
+static uint32_t s_lost;
+static int s_log_async;
+static pthread_mutex_t s_lm = PTHREAD_MUTEX_INITIALIZER;   /* a fila; quem grava solta antes de ir ao disco */
+static void log_drain(void)                /* com s_lm */
+{
+    for (; s_lh != s_lt; s_lh++) xsdk_log_write("%s", s_lq[s_lh % LOG_N]);
+}
+static void log_put(const char *line)
+{
+    if (!__atomic_load_n(&s_log_async, __ATOMIC_ACQUIRE)) { xsdk_log_write("%s", line); return; }
+    pthread_mutex_lock(&s_lm);
+    if (s_lt - s_lh < LOG_N) { snprintf(s_lq[s_lt % LOG_N], LOG_W, "%s", line); s_lt++; }
+    else s_lost++;
+    pthread_mutex_unlock(&s_lm);
+}
+static uint32_t log_main(void *)
+{
+    static char one[LOG_W];
+    for (;;) {
+        pthread_mutex_lock(&s_lm);
+        const bool any = s_lh != s_lt;
+        if (any) { memcpy(one, s_lq[s_lh % LOG_N], LOG_W); s_lh++; }
+        const uint32_t lost = s_lost;
+        s_lost = 0;
+        pthread_mutex_unlock(&s_lm);
+        if (lost) xsdk_log_write("log: %u linhas a mais do que a fila guarda", (unsigned)lost);
+        if (any) { xsdk_log_write("%s", one); continue; }
+        struct timespec ts = { 0, 50000000 };
+        nanosleep(&ts, NULL);
+    }
+    return 0;
+}
+static void log_async(void)
+{
+    HANDLE th;
+    if (NT_SUCCESS(xsdk_thread_create_on(&th, 64u << 10, log_main, NULL, 3))) __atomic_store_n(&s_log_async, 1, __ATOMIC_RELEASE);
+}
 extern "C" void xlog(const char *fmt, ...)
 {
-    char line[512];
+    char line[768];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
-    xsdk_log_write("%s", line);
+    log_put(line);
+}
+extern "C" void log_sync(void)   /* daqui em diante na hora, como no comeco: o programa vai parar */
+{
+    __atomic_store_n(&s_log_async, 0, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&s_lm);
+    log_drain();
+    pthread_mutex_unlock(&s_lm);
 }
 
 /* ---------------------------------------------------------------- o que o runner.cpp definia */
@@ -60,6 +109,7 @@ extern "C" void nm_game_start(void) {}
 extern "C" void nm_on_sync(uint64_t, uint64_t) {}
 extern "C" void nm_stuck(const char *why)
 {
+    log_sync();
     xlog("core: o jogo travou (%s); ultima funcao $%06X", why, (unsigned)nm_last_entry());
     s_failed = 2;   /* a tela diz o que fazer em vez de ficar parada */
     for (;;) {
@@ -82,6 +132,8 @@ NativeOptions g_opt = { 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0 };
 extern "C" int opt_weapon_level(void) { return g_opt.weapon_level; }
 extern "C" int opt_start_section(void) { return g_opt.start_section; }
 extern "C" int opt_lives(void) { return g_opt.lives; }
+extern "C" int opt_damage(void) { return g_cfg.damage; }
+extern "C" int opt_credits(void) { return g_cfg.credits; }
 extern "C" int opt_weapon_loss(void) { return g_opt.weapon_loss; }
 
 /* ---------------------------------------------------------------- SHA-1 (confere a ROM) */
@@ -547,6 +599,8 @@ static void audio_thread_start(void)
 /* ---------------------------------------------------------------- thread do jogo */
 static sem_t s_tick;
 static volatile int s_paused;
+static int s_working;   /* um quadro do jogo comecou e ainda nao foi entregue */
+int core_working(void) { return __atomic_load_n(&s_working, __ATOMIC_ACQUIRE); }
 static volatile uint32_t s_frames;
 static volatile float s_fps;
 extern volatile uint16_t g_pad_live[2];   /* b360_input.cpp */
@@ -587,6 +641,7 @@ static uint64_t now_us(void)
 static void b360_terminate(void)
 {
     const std::type_info *t = abi::__cxa_current_exception_type();
+    log_sync();
     xlog("core: std::terminate! excecao=%s ultima=$%06X", t ? t->name() : "(nenhuma)", (unsigned)nm_last_entry());
     for (;;) { struct timespec ts = { 1, 0 }; nanosleep(&ts, NULL); }
 }
@@ -594,7 +649,11 @@ static void b360_terminate(void)
 /* o que a tela pediu: vale com o jogo parado ou andando, sempre entre dois quadros */
 /* A tela pergunta desde o primeiro quadro, antes de nm_power_on: sem a memoria do jogo ainda, ler derruba o console. */
 extern "C" uint8_t *dk_arena;
-unsigned core_section(void) { return __atomic_load_n(&dk_arena, __ATOMIC_ACQUIRE) ? nm_ram_read16(0xFFF602u) : 0u; }
+unsigned core_section(void)
+{
+    if (__atomic_load_n(&dk_arena, __ATOMIC_ACQUIRE)) return nm_ram_read16(0xFFF602u);
+    return 0;
+}
 static uint16_t s_auto_sec, s_hp[2], s_lv[2];
 static uint8_t s_pl[2];
 static void requests(void)
@@ -691,6 +750,7 @@ static uint32_t game_main(void *)
     else xlog("core: sem audio");
     snprintf(s_status, sizeof s_status, "rodando");
     xlog("core: jogo iniciado");
+    log_async();
 
     uint64_t t_last = now_us();
     uint32_t f_last = 0;
@@ -744,10 +804,12 @@ static uint32_t game_main(void *)
         const bool six = g_cfg.six_button != 0;
         nm_set_pads(six ? p1 : (uint16_t)(p1 & 0xFFu), six ? p2 : (uint16_t)(p2 & 0xFFu));
         s_stage = 2;
+        __atomic_store_n(&s_working, 1, __ATOMIC_RELEASE);
         uint64_t r0 = now_us();
         nm_run_frame();
         s_stage = 3;
         if (nm_game_stopped()) {
+            __atomic_store_n(&s_working, 0, __ATOMIC_RELEASE);
             snprintf(s_status, sizeof s_status, "o jogo parou");
             xlog("core: o jogo parou");
             s_failed = 2;
@@ -760,6 +822,7 @@ static uint32_t game_main(void *)
         int stride, w, h;
         const uint32_t *fb = nm_framebuffer(&stride, &w, &h);
         { const uint64_t vt = tbnow(); video_submit(fb, stride, w, h); g_b360_prof[5] += tbnow() - vt; }
+        __atomic_store_n(&s_working, 0, __ATOMIC_RELEASE);
         {
             const uint32_t us = (uint32_t)(now_us() - r0);
             run_us += us;
