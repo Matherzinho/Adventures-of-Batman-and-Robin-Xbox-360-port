@@ -2,6 +2,12 @@
 
 **Português** · [English](README.en.md) · [Español](README.es.md)
 
+### [⬇️ Baixar o port para Xbox 360](../../releases/latest)
+
+Grátis. Baixe o `Batman360-Xbox360.zip` e siga o passo a passo em [Como instalar](#como-instalar).
+
+<p align="center"><img src="docs/img/caixa-pt.png" alt="Caixa de Xbox 360 com a capa do port" width="300"></p>
+
 Port não oficial de **The Adventures of Batman & Robin** (Sega Mega Drive, 1995) para Xbox 360 com RGH ou JTAG. Feito por
 **Matherzin / Lil Matt** sobre o [batmanrobin-pc](https://github.com/crabsmack/batmanrobin-pc), de crabsmack.
 
@@ -17,7 +23,12 @@ para fornecer gráficos, sons e fases.
 *Capturas feitas em um Xbox 360, com o contador de FPS ligado.*
 
 > [!IMPORTANT]
-> Este repositório **não tem a ROM**. Você precisa da sua própria cópia do cartucho americano.
+> O port **não traz a ROM**. Você precisa da sua própria cópia do cartucho americano. O jogo tem **clarões e luzes piscando**.
+
+## Canais
+
+Vídeos e novidades: [Matherzin](https://www.youtube.com/@matherzin) · [Lil Matt](https://www.youtube.com/@LilMattGaming) (em inglês) ·
+[próximos ports](https://port-goals.lilmatt.workers.dev/?lang=pt)
 
 ## O que o port traz
 
@@ -43,61 +54,45 @@ para fornecer gráficos, sons e fases.
 
 *As duas imagens do menu foram feitas em emulador.*
 
-## Como rodar no Xbox 360
+## Como instalar
 
-### 1. O que você precisa
+**Você precisa de:**
 
-- Um Xbox 360 com **RGH ou JTAG** e uma dashboard como a Aurora ou a Freestyle Dash. Não funciona em console bloqueado.
-- O arquivo `batman360.xex`. Baixe na página de [Releases](../../releases). Se ainda não houver uma versão publicada, compile
-  com as instruções [mais abaixo](#como-compilar).
-- A sua ROM **americana (USA)** do jogo, de 2 MB, com este SHA-1:
+- um Xbox 360 com **RGH ou JTAG** e a Aurora (não funciona em console bloqueado);
+- a sua ROM **americana (USA)** do jogo, de 2 MB. As versões europeia e japonesa não servem.
 
-  ```
-  1da4b3fc92a6572e70d748ebad346aeb291f89f3
-  ```
+### 1. Baixe o port
 
-  Para conferir no Windows, abra o PowerShell na pasta da ROM (troque o nome pelo do seu arquivo):
+Na página de [download](../../releases/latest), baixe o `Batman360-Xbox360.zip` e extraia. Dentro dele há uma pasta pronta, `Batman360`.
 
-  ```powershell
-  Get-FileHash -Algorithm SHA1 "batman.md"
-  ```
+### 2. Coloque a sua ROM
 
-  As versões europeia e japonesa não servem. O nome do arquivo não importa, desde que termine em `.md`, `.bin`, `.gen` ou `.smd`.
-
-### 2. Monte a pasta
-
-No computador, crie uma pasta chamada `Batman360` e coloque dentro:
+Copie a ROM para dentro da pasta `Batman360`. O nome não importa, desde que termine em `.md`, `.bin`, `.gen` ou `.smd`. Fica assim:
 
 ```
 Batman360\
-├── batman360.xex      o port
-├── batman.md          a sua ROM
-└── batman_es.ips      opcional: tradução para o espanhol
+├── batman360.xex      do download
+└── batman.md          a sua ROM
 ```
 
-O português já vem no port. Para os textos do jogo em espanhol, use o patch da
-[Traducciones Wave](https://traduccioneswave.blogspot.com) com o nome `batman_es.ips`. **Não aplique o patch na ROM**: o port faz
-isso na memória, e a ROM precisa continuar original.
+### 3. Copie a pasta para o console
 
-### 3. Copie para o console
+| Jeito | Como fazer |
+|---|---|
+| **Pendrive ou HD externo** | Formate em **FAT32**, copie a pasta `Batman360` inteira e ligue no console. Depois copie para o HD interno pelo gerenciador de arquivos da Aurora, ou jogue direto dele. |
+| **Rede (FTP)** | No PC, abra o [FileZilla](https://filezilla-project.org/). Em **Host**, digite o IP que aparece na Aurora; usuário e senha padrão da Aurora: `xboxftp`; porta `21`. Arraste a pasta para `Hdd1`, por exemplo em `Hdd1\Games`. |
 
-Copie a pasta inteira para o HD interno ou para um pendrive ou HD USB que o console reconheça. Um exemplo:
+### 4. Abra e jogue
 
-```
-Hdd1:\Games\Batman360\
-```
+Na Aurora, abra o gerenciador de arquivos, entre na pasta e abra o `batman360.xex`. Escolha o idioma, aperte **A** e pronto!
 
-A pasta precisa permitir gravação, porque os jogos salvos e as opções ficam nela.
+Para o jogo aparecer na biblioteca: **Start** > **Settings** > **Content** > **Manage Paths**, adicione a pasta onde você guarda os jogos e
+mande procurar (**Scan**).
 
-### 4. Abra o jogo
+**Textos do jogo em espanhol (opcional):** o português já vem no port. Para o espanhol, ponha o patch da
+[Traducciones Wave](https://traduccioneswave.blogspot.com) na mesma pasta, com o nome `batman_es.ips`. Não aplique o patch na ROM.
 
-- **Pela Aurora:** adicione a pasta onde você guarda os jogos à lista de caminhos de conteúdo, nas configurações, e mande
-  escanear. Se já costuma usar `Hdd1:\Games\`, basta escanear de novo.
-- **Pelo gerenciador de arquivos** da dashboard: entre na pasta e abra `batman360.xex`.
-
-Na primeira vez, escolha o idioma com o direcional e confirme com **A**. Pronto.
-
-### 5. Controles
+### Controles
 
 | Xbox 360 | No jogo |
 |---|---|
@@ -115,16 +110,24 @@ Tudo pode ser trocado na aba Controles. LT e RT perdem o atalho se você usar es
 
 | O que acontece | O que fazer |
 |---|---|
-| O jogo avisa que não achou a ROM | Confira o SHA-1 e se a ROM está na mesma pasta do `.xex`. As subpastas `rom` e `roms` também servem |
+| O jogo avisa que não achou a ROM | Confira se a ROM é a americana ([veja como](#conferir-a-rom)) e se está na mesma pasta do `.xex`. As subpastas `rom` e `roms` também servem |
 | O espanhol não aparece nos textos do jogo | O patch precisa se chamar `batman_es.ips` e estar ao lado do `.xex` |
 | As opções ou os saves não ficam guardados | A pasta precisa permitir gravação e o disco precisa ter espaço livre |
 | A imagem está esticada ou cortada | No menu, aba Vídeo, mude "Proporção da tela" |
 | Quer voltar tudo ao padrão | Apague `batman360.ini`. Os jogos salvos ficam em `saves\` e não são afetados |
 | O jogo fecha ou trava | Abra uma [issue](../../issues) com o arquivo `batman360.log`, que fica na mesma pasta |
 
-## Situação do port
+### Conferir a ROM
 
-O port é jogável e ainda está em desenvolvimento.
+O SHA-1 certo é `1da4b3fc92a6572e70d748ebad346aeb291f89f3`. No Windows, abra o PowerShell na pasta da ROM e troque o nome pelo do seu arquivo:
+
+```powershell
+Get-FileHash -Algorithm SHA1 "batman.md"
+```
+
+O Title ID do port é `42544D4E`: use-o para aplicar a capa na Aurora.
+
+## Situação do port
 
 - **Desempenho:** a meta é 60 fps constantes. Os 23 pontos de início foram medidos em um Xbox 360 por cinco minutos cada, e nenhuma
   imagem foi perdida durante o jogo. O quadro mais lento fica na entrada da última fase: 17,8 ms, para um limite de 16,7 ms, sem

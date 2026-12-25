@@ -52,4 +52,4 @@ xsdk_add_shaders(batman360 "${HERE}/src/scr.vert" "${HERE}/src/scr.frag" "${HERE
 target_include_directories(batman360 PRIVATE ${INC})
 target_compile_definitions(batman360 PRIVATE DK_NATIVE=1 BR_XBOX360=1)
 target_compile_options(batman360 PRIVATE ${BE_FLAGS} "$<$<COMPILE_LANGUAGE:CXX>:-std=gnu++17>")
-xsdk_add_xex(batman360 NAME "Batman & Robin 360")
+xsdk_add_xex(batman360 TITLE_ID 42544D4E NAME "Batman & Robin 360")
